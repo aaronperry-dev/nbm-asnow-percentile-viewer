@@ -1,0 +1,231 @@
+"""NBM snowfall percentile grids: where they are, how to read one message out of a 170 MB file, and how a message becomes a cropped, quantized array.
+
+NOAA's National Blend of Models (v5) publishes its CONUS "core" GRIB2 files on AWS (noaa-nbm-grib2-pds).  Every file has a .idx index, so one message can be fetched with an
+HTTP Range request instead of the whole file.  Snowfall (ASNOW) is published as
+
+  * 1-hour windows  (f001..f048):  15 percentiles (1..99), the mean, and 8 exceedance probabilities
+  * 6-hour windows  (f006..f054, every 6 h): the same 24 fields
+  * 6-hour windows  (f060..f264, every 6 h): the mean only
+
+The grid is the NDFD CONUS 2.5 km Lambert conformal grid.  Values are accumulated snowfall in meters.
+"""
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+import numpy as np
+
+S3 = "https://noaa-nbm-grib2-pds.s3.amazonaws.com"
+PCTS = [1, 5, 10, 20, 25, 30, 40, 50, 60, 70, 75, 80, 90, 95, 99]
+M_TO_IN = 39.37007874
+CIN = 100.0                      # stored snowfall is hundredths of an inch (u16), so sums of many windows do not drift by rounding
+U16_MAX = 65535
+CYCLES = (0, 6, 12, 18)          # the cycles with the full forecast range; the hourly cycles in between are shorter
+PCT_MAX_HOUR = 54                # last hour that carries percentile windows (the 6-hour window 48-54)
+MEAN_MAX_HOUR = 264
+
+# the 6-hour mean windows end every 6 h out to 264; 1-hour windows end every hour out to 48; 6-hour percentile windows end every 6 h out to 54
+H1_HOURS = list(range(1, 49))
+H6_HOURS = list(range(6, PCT_MAX_HOUR + 1, 6))
+M6_HOURS = list(range(6, MEAN_MAX_HOUR + 1, 6))
+# exceedance thresholds of each window length, as published (meters) and shown (inches)
+THR_M = {1: [0.00254, 0.0127, 0.0254, 0.0381, 0.0508, 0.0635, 0.0762, 0.1016],
+         6: [0.00254, 0.0254, 0.0508, 0.1016, 0.1524, 0.2032, 0.254, 0.3048]}
+THR_IN = {w: [round(t * M_TO_IN, 1) for t in v] for w, v in THR_M.items()}
+
+
+# ------------------------------------------------------------------------------------------------------ grid
+class Lambert:
+    """The NDFD CONUS 2.5 km grid: Lambert conformal tangent at 25N, centered on 95W, spherical Earth of radius 6371200 m (GRIB shape code 1)."""
+    R = 6371200.0
+    LAT1 = 25.0
+    LOV = -95.0
+    DX = 2539.703
+    NX, NY = 2345, 1597
+    FIRST = (19.229, -126.2766)          # latitude, longitude of grid point (0, 0), the south-west corner
+
+    def __init__(self):
+        p1 = math.radians(self.LAT1)
+        self.n = math.sin(p1)
+        self.F = math.cos(p1) * math.tan(math.pi / 4 + p1 / 2) ** self.n / self.n
+        self.rho0 = self.R * self.F / math.tan(math.pi / 4 + p1 / 2) ** self.n
+        self.x0, self.y0 = self.fwd(*self.FIRST)
+
+    def fwd(self, lat, lon):
+        lat, lon = np.asarray(lat, float), np.asarray(lon, float)
+        rho = self.R * self.F / np.tan(np.pi / 4 + np.radians(lat) / 2) ** self.n
+        d = (lon - self.LOV + 180.0) % 360.0 - 180.0
+        th = self.n * np.radians(d)
+        return rho * np.sin(th), self.rho0 - rho * np.cos(th)
+
+    def ij(self, lat, lon):
+        x, y = self.fwd(lat, lon)
+        return (x - self.x0) / self.DX, (y - self.y0) / self.DX
+
+    def inv(self, x, y):
+        x, y = np.asarray(x, float), np.asarray(y, float)
+        rho = np.hypot(x, self.rho0 - y) * np.sign(self.n)
+        th = np.arctan2(x, self.rho0 - y)
+        lat = 2 * np.arctan((self.R * self.F / rho) ** (1 / self.n)) - np.pi / 2
+        return np.degrees(lat), self.LOV + np.degrees(th / self.n)
+
+
+# the Northeast, same box as the RRFS+HRRR blender: Erie and Pittsburgh to Downeast Maine, Cape May to the Canadian border
+DOMAINS = {
+    "northeast": dict(lon0=-80.9, lon1=-66.4, lat0=38.8, lat1=47.6),
+    "newengland": dict(lon0=-74.2, lon1=-66.6, lat0=40.8, lat1=47.6),
+    "eastus": dict(lon0=-91.0, lon1=-66.0, lat0=30.0, lat1=48.5),
+}
+
+
+def window_for(domain: dict, lam: Lambert | None = None):
+    """Index window (j0, j1, i0, i1) of a lat/lon box on the full grid (j counts north from the south-west corner)."""
+    lam = lam or Lambert()
+    e = np.linspace(0.0, 1.0, 400)
+    lat = np.concatenate([domain["lat0"] + e * (domain["lat1"] - domain["lat0"])] * 2 + [np.full(400, domain["lat0"]), np.full(400, domain["lat1"])])
+    lon = np.concatenate([np.full(400, domain["lon0"]), np.full(400, domain["lon1"])] + [domain["lon0"] + e * (domain["lon1"] - domain["lon0"])] * 2)
+    i, j = lam.ij(lat, lon)
+    i0, i1 = int(math.floor(i.min())), int(math.ceil(i.max())) + 1
+    j0, j1 = int(math.floor(j.min())), int(math.ceil(j.max())) + 1
+    clamp = lambda a, hi: max(0, min(hi, a))
+    return clamp(j0, lam.NY), clamp(j1, lam.NY), clamp(i0, lam.NX), clamp(i1, lam.NX)
+
+
+# ------------------------------------------------------------------------------------------------------ files and the index
+def key(cycle: datetime, fh: int) -> str:
+    return f"blend.{cycle:%Y%m%d}/{cycle:%H}/core/blend.t{cycle:%H}z.core.f{fh:03d}.co.grib2"
+
+
+def url(cycle: datetime, fh: int) -> str:
+    return f"{S3}/{key(cycle, fh)}"
+
+
+def cycle_id(cycle: datetime) -> str:
+    return f"{cycle:%Y%m%dT%H}"
+
+
+def candidate_cycles(now: datetime | None = None, n: int = 6):
+    """The latest n full-range cycles at or before now, newest first."""
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    c = now.replace(minute=0, second=0, microsecond=0)
+    while c.hour not in CYCLES:
+        c -= timedelta(hours=1)
+    return [c - timedelta(hours=6 * k) for k in range(n)]
+
+
+@dataclass(frozen=True)
+class Msg:
+    """One ASNOW message of an index: which window it covers and what statistic it holds."""
+    n: int
+    start: int
+    end: int | None            # last byte (inclusive), None for the final message of the file
+    t0: int                    # window start, forecast hour
+    t1: int                    # window end, forecast hour
+    kind: str                  # 'pct' | 'mean' | 'prob'
+    pct: int | None = None
+    thr_m: float | None = None
+
+    @property
+    def length(self) -> int:
+        return self.t1 - self.t0
+
+
+_WIN = re.compile(r"^(\d+)-(\d+) hour acc")
+_PCT = re.compile(r"^(\d+)% level$")
+_THR = re.compile(r"^prob >([0-9.]+)$")
+
+
+def parse_idx(text: str) -> list[Msg]:
+    """The ASNOW messages of a .idx file, with the byte range of each.  Lines look like  119:114259554:d=2026121112:ASNOW:surface:23-24 hour acc@(fcst,dt=1 hour),missing=0:1% level"""
+    rows = [ln.split(":") for ln in text.strip().splitlines() if ln.strip()]
+    starts = [int(r[1]) for r in rows]
+    out = []
+    for k, r in enumerate(rows):
+        if len(r) < 6 or r[3] != "ASNOW":
+            continue
+        m = _WIN.match(r[5])
+        if not m:
+            continue
+        t0, t1 = int(m.group(1)), int(m.group(2))
+        extra = r[6] if len(r) > 6 else ""
+        end = starts[k + 1] - 1 if k + 1 < len(rows) else None
+        if "@" in r[5]:
+            p = _PCT.match(extra)
+            if not p:
+                continue
+            out.append(Msg(int(r[0]), starts[k], end, t0, t1, "pct", pct=int(p.group(1))))
+        elif extra.startswith("prob"):
+            p = _THR.match(extra)
+            if p:                                     # only exceedance ("prob >x") messages; a "prob <x" would be a different thing
+                out.append(Msg(int(r[0]), starts[k], end, t0, t1, "prob", thr_m=float(p.group(1))))
+        elif extra == "":
+            out.append(Msg(int(r[0]), starts[k], end, t0, t1, "mean"))
+    return out
+
+
+def wanted(msgs: list[Msg]) -> list[Msg]:
+    """Windows this viewer shows: 1-hour and 6-hour, every statistic."""
+    return [m for m in msgs if m.length in (1, 6)]
+
+
+def byte_groups(msgs: list[Msg]) -> list[list[Msg]]:
+    """Group messages into runs that are adjacent in the file, so each run is one Range request."""
+    msgs = sorted(msgs, key=lambda m: m.start)
+    groups: list[list[Msg]] = []
+    for m in msgs:
+        if groups and groups[-1][-1].end is not None and groups[-1][-1].end + 1 == m.start:
+            groups[-1].append(m)
+        else:
+            groups.append([m])
+    return groups
+
+
+# ------------------------------------------------------------------------------------------------------ decoding and quantizing
+def decode(raw: bytes, win: tuple[int, int, int, int]):
+    """One GRIB2 message -> (values cropped to win as float32 in meters or percent, the message's own idea of what it is)."""
+    import pygrib
+    g = pygrib.fromstring(raw)
+    v = np.ma.filled(g.values, np.nan).astype(np.float32)
+    j0, j1, i0, i1 = win
+    info = dict(pct=int(g["percentileValue"]) if g.has_key("percentileValue") else None, hours=int(g["lengthOfTimeRange"]) if g.has_key("lengthOfTimeRange") else None,
+                nx=int(g["Nx"]), ny=int(g["Ny"]))
+    return np.ascontiguousarray(v[j0:j1, i0:i1]), info
+
+
+def to_cin(meters: np.ndarray) -> np.ndarray:
+    """Meters of snow -> hundredths of an inch, u16.  NaN (not expected) becomes 0, anything past the range clips."""
+    x = np.nan_to_num(meters.astype(np.float64) * M_TO_IN * CIN, nan=0.0, posinf=U16_MAX, neginf=0.0)
+    return np.clip(np.rint(x), 0, U16_MAX).astype(np.uint16)
+
+
+def to_pct(prob: np.ndarray) -> np.ndarray:
+    """A probability field -> whole percent, u8.  The files hold percent (0-100) already, checked against real runs: a frame whose largest value is 1 is 1 percent, not 100."""
+    p = np.nan_to_num(prob.astype(np.float64), nan=0.0)
+    return np.clip(np.rint(p), 0, 100).astype(np.uint8)
+
+
+def pack(frame: np.ndarray, level: int = 6) -> bytes:
+    """One frame -> a self-contained gzip member.  u16 is byte-shuffled (all low bytes, then all high bytes): snow is mostly zero, so the high bytes become one long run."""
+    import zlib
+    a = np.ascontiguousarray(frame)
+    if a.dtype == np.uint16:
+        b = np.concatenate([(a & 0xFF).astype(np.uint8).ravel(), (a >> 8).astype(np.uint8).ravel()]).tobytes()
+    elif a.dtype == np.uint8:
+        b = a.tobytes()
+    else:
+        raise TypeError(a.dtype)
+    c = zlib.compressobj(level, zlib.DEFLATED, 31)
+    return c.compress(b) + c.flush()
+
+
+def unpack(blob: bytes, shape: tuple[int, int], dtype: str) -> np.ndarray:
+    import zlib
+    b = zlib.decompress(blob, 31)
+    n = shape[0] * shape[1]
+    if dtype == "u16":
+        a = np.frombuffer(b, np.uint8)
+        return (a[:n].astype(np.uint16) | (a[n:2 * n].astype(np.uint16) << 8)).reshape(shape)
+    return np.frombuffer(b, np.uint8).reshape(shape).copy()
