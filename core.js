@@ -48,12 +48,12 @@ function legendClasses(kind) {
 
 // ================================================================================== statistics and windows
 const PCTS = [1, 5, 10, 20, 25, 30, 40, 50, 60, 70, 75, 80, 90, 95, 99];
-// lens: the published window lengths a window may be built from, preferring the fewest pieces.  prob: the window has NBM's own chance-of-at-least fields (published windows only, never added up).
+// lens: the published window lengths that count as native for a window (the running total's percentiles exist where one of them starts at the run).  sumLens: the windows a running-total mean is added from.  prob: the window has NBM's own chance-of-at-least fields (published windows only, never added up).
 const WINDOWS = [
   { key: '1', label: '1 Hour', len: 1, lens: [1], prob: true },
   { key: '6', label: '6 Hours', len: 6, lens: [6], prob: true },
   { key: '24', label: '24 Hours', len: 24, lens: [24], prob: true }, { key: '48', label: '48 Hours', len: 48, lens: [48], prob: true },
-  { key: '72', label: '72 Hours', len: 72, lens: [72], prob: true }, { key: 'run', label: 'Running Total', len: 0, lens: [72, 48, 24, 6], prob: false },
+  { key: '72', label: '72 Hours', len: 72, lens: [72], prob: true }, { key: 'run', label: 'Running Total', len: 0, lens: [72, 48, 24, 6], sumLens: [6], prob: false },
 ];
 const RUN_START = -1;          // windows of 6 h and longer start at forecast hour -1: the 13Z run's first 6-hour window is 12Z to 18Z
 const WIN_BY = Object.fromEntries(WINDOWS.map((w) => [w.key, w]));
@@ -87,8 +87,8 @@ function thrIndex(ix, L, thr) { return (ix.thr[L] || []).findIndex((t) => Math.a
 /**
  * What it takes to show `stat` over window `win` ending at forecast hour v (the window is v-len .. v, or RUN_START .. v for the running total).
  * Returns null when it cannot be built, else { parts: [{ds, h, L}], from, to, native, exact }.
- *   native: the window is one NBM field, as published.  Otherwise the published windows that tile it are added, using the fewest pieces.
- *   exact: a mean (NBM builds its own 24/48/72-hour totals by adding 6-hour forecasts).  Percentiles do not add exactly, see README.
+ *   native: the window is one NBM field, as published.  Otherwise (the running-total mean) consecutive 6-hour means are added from the run start, so the total can never fall.
+ *   exact: false for every sum.  NBM's own 24/48/72-hour means do not always equal the sum of its 6-hour means later in the run, so mixing window lengths made the total jump around.
  * Chance-of-at-least fields are never added: they exist only for the windows NBM publishes.
  */
 function plan(ix, stat, win, v) {
@@ -104,7 +104,7 @@ function plan(ix, stat, win, v) {
     return k < 0 ? null : 'w' + L + '.x' + k;
   };
   // Percentiles of a running total are published only where a window starts at the run's beginning (hours 5, 23, 47, 71).  Adding percentile fields from there on gives a
-  // total that can fall as time goes on, so those hours are left out; the mean (which adds exactly) runs on.
+  // total that can fall as time goes on, so those hours are left out; the mean (a sum of 6-hour means) runs on.
   if (stat.t === 'pct' && win === 'run') {
     const L = to - from, ds = nameFor(L);
     return spec.lens.includes(L) && has(ds, v) ? { parts: [{ ds, h: v, L }], from, to, native: true, exact: false } : null;
@@ -114,11 +114,11 @@ function plan(ix, stat, win, v) {
     const ds = nameFor(spec.len);
     return ds && has(ds, v) ? { parts: [{ ds, h: v, L: spec.len }], from, to, native: true, exact: false } : null;
   }
-  // fewest pieces: best[t] = the shortest list of published windows that tiles from..t
+  // best[t] = the windows that tile from..t.  A running total uses 6-hour means only (the same pieces at every hour, so each hour adds a nonnegative field to the one before).
   const best = new Map([[from, []]]);
   for (let t = from + 1; t <= to; t++) {
     let pick = null;
-    for (const L of spec.lens) {
+    for (const L of spec.sumLens || spec.lens) {
       const ds = nameFor(L), prev = best.get(t - L);
       if (!prev || !has(ds, t)) continue;
       if (!pick || prev.length + 1 < pick.length) pick = prev.concat([{ ds, h: t, L }]);
@@ -127,7 +127,7 @@ function plan(ix, stat, win, v) {
   }
   const parts = best.get(to);
   if (!parts || !parts.length) return null;
-  return { parts, from, to, native: parts.length === 1, exact: stat.t === 'mean' };
+  return { parts, from, to, native: parts.length === 1, exact: false };
 }
 function validHours(ix, stat, win, maxHour = 270) {
   const out = [];

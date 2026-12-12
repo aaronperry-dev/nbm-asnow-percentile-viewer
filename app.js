@@ -100,7 +100,7 @@ function pieces(plan) {
 function derivation(plan) {
   if (!plan || plan.native || S.stat.t !== 'mean') return null;
   const what = pieces(plan);
-  return { badge: false, short: `Sum of NBM means: ${what}`, long: `Built by adding NBM's mean fields (${what}). NBM builds its own 24, 48 and 72-hour totals the same way, from 6-hour forecasts.` };
+  return { badge: false, short: `Sum of NBM means: ${what}`, long: `Built by adding NBM's 6-hour mean fields (${what}) from the run start, so the total never decreases. NBM's own 24, 48 and 72-hour means can differ from this sum later in the run.` };
 }
 
 // ================================================================================== legend
@@ -470,7 +470,7 @@ function aboutHtml() {
 }
 function helpHtml() {
   return `<p><b>What this is.</b> The National Blend of Models (NBM) snowfall forecast, shown the way NBM publishes it: not one number per grid cell, but a range of outcomes (15 percentiles from 1st to 99th, the mean, and the chance of reaching set amounts).</p>
-<h4>Accumulation Periods</h4><ul><li><b>1, 6, 24, 48 and 72 Hours</b> are NBM's own fields, drawn as published: 15 percentiles, the mean and the chance of at least set amounts. Nothing is added up or filled in, so the slider only lands on hours where NBM publishes that window.</li><li><b>Running Total</b> starts at the first window (one hour before the run time) and adds NBM's mean fields, which add exactly. Its percentiles are NBM's own and exist only at hours 5, 23, 47 and 71.</li></ul>
+<h4>Accumulation Periods</h4><ul><li><b>1, 6, 24, 48 and 72 Hours</b> are NBM's own fields, drawn as published: 15 percentiles, the mean and the chance of at least set amounts. Nothing is added up or filled in, so the slider only lands on hours where NBM publishes that window.</li><li><b>Running Total</b> starts at the first window (one hour before the run time) and adds NBM's 6-hour mean fields, so it never decreases. Its percentiles are NBM's own and exist only at hours 5, 23, 47 and 71.</li></ul>
 <h4>Using the map</h4><ul><li>Click the map for the distribution of outcomes at that point.</li><li>Left and right arrow keys step the hour, space plays. The slider only lands on hours where the window exists.</li><li>PNG saves the view with title, legend and credit.</li></ul>
 <h4>Station Values</h4><p>The number beside each dot is the NBM value at the grid cell nearest an active ASOS or AWOS station, for the statistic, period and hour on screen. It is a forecast grid value, not an observation or a station-adjusted forecast. T means under 0.1 in. Crowded labels are skipped and appear as you zoom in. Turn them off under Layers.</p>
 <h4>Colors</h4><p>Snowfall uses the NWS Boston/Taunton total snowfall legend (the same as the RRFS+HRRR Winter Weather Blender Tool). Chance maps use the blue-purple ramp, drawn from 5%.</p>
