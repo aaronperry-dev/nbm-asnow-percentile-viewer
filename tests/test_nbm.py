@@ -125,3 +125,12 @@ def test_write_datasets_and_manifest(tmp_path):
     json.dumps(man)
     assert man["run"]["id"] == "20261211T13" and man["run"]["hours"] == [5, 11] and man["format"] == 2 and set(man["windows"]) == {"1", "6", "24", "48", "72"} and man["grid"]["nx"] == shape[1] and man["grid"]["ny"] == shape[0]
     assert man["grid"]["x0"] == pytest.approx(lam.x0 + win[2] * lam.DX)
+
+
+def test_companion_run_supplies_the_six_hour_mean_past_hour_137():
+    c = datetime(2026, 12, 11, 13, tzinfo=timezone.utc)
+    assert nbm.companion(c) == datetime(2026, 12, 11, 12, tzinfo=timezone.utc)
+    assert nbm.companion(datetime(2026, 12, 12, 1, tzinfo=timezone.utc)) == datetime(2026, 12, 12, 0, tzinfo=timezone.utc)
+    # the 12Z run's window ending 144 (06Z to 12Z... same clock hours as the 13Z run's window ending 143)
+    assert nbm.EXT_FETCH[0] == 144 and nbm.EXT_FETCH[-1] == 264 and nbm.EXT_SHIFT == -1 and nbm.LAST_FRAME == nbm.EXT_FETCH[-1] + nbm.EXT_SHIFT
+    assert [h + nbm.EXT_SHIFT for h in nbm.EXT_FETCH][:3] == [143, 149, 155]          # continues the 5, 11 ... 137 series (steps of 6)

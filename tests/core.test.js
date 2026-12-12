@@ -132,3 +132,13 @@ test('labels and parsing', () => {
   assert.equal(C.statLabel({ t: 'prob', thr: 0.5 }), 'Chance Of At Least 0.5 In');
   assert.equal(C.nearest([6, 12, 18], 14), 12);
 });
+
+test('past hour 137 only the 6-hour mean and the running-total mean continue', () => {
+  const h2 = JSON.parse(JSON.stringify(hours)); h2.datasets['w6.mean'].hours = h2.datasets['w6.mean'].hours.concat(range(143, 263, 6));
+  const i2 = C.index(h2);
+  assert.deepEqual(C.validHours(i2, MEAN, '6').slice(-3), [251, 257, 263]);
+  assert.deepEqual(C.validHours(i2, MEAN, 'run').slice(-2), [257, 263]);
+  assert.equal(C.plan(i2, MEAN, 'run', 263).parts.reduce((s, x) => s + x.L, 0), 264);
+  assert.equal(C.validHours(i2, P90, '6').slice(-1)[0], 137);
+  assert.equal(C.validHours(i2, MEAN, '24').slice(-1)[0], 137);       // windows of 24 h and longer are not built from 6-hour fields
+});
