@@ -181,31 +181,51 @@ function render() {
 // ================================================================================== station values
 /** The NBM value at the grid cell nearest each active ASOS/AWOS station (the list comes from the build), drawn as a dot and a number without the station name.  Redrawn with the map, so it follows the statistic, window and hour. */
 const stnCanvas = document.createElement('canvas');
+let stnShown = [];          // [{ st, x, y }]: the stations that have room on the current view, in map-container pixels
 function stnText(v, kind) { return kind === 'prob' ? v + '%' : v === 0 ? '0' : v < 10 ? 'T' : (v / 100).toFixed(1); }
+/** Pick the stations that fit, in list order, clear of the place names already on the map ("taken", container pixels).  The room each needs does not depend on its value, so this only
+ *  changes with the view.  The basemap calls it between the big cities and the small towns, so the small towns are placed around the stations; it returns the boxes it used. */
+function placeStations(taken) {
+  stnShown = [];
+  if (!S.stations || !S.G || !S.stn.length || !map) return [];
+  const sz = map.getSize(), occ = taken.slice(), used = [];
+  for (const st of S.stn) {
+    if (st.idx == null) st.idx = cellAt(st.lat, st.lon);
+    if (st.idx < 0) continue;
+    const p = map.latLngToContainerPoint([st.lat, st.lon]);
+    if (p.x < -10 || p.y < -10 || p.x > sz.x + 10 || p.y > sz.y + 10) continue;
+    const hit = (r) => occ.some((q) => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1]), dot = [p.x - 5, p.y - 5, p.x + 5, p.y + 5];
+    if (hit(dot)) continue;
+    // the number goes to the right of its dot; if a place name is there, to the left, then above, then below
+    const spots = [['r', [p.x + 5, p.y - 9, p.x + 32, p.y + 9]], ['l', [p.x - 32, p.y - 9, p.x - 5, p.y + 9]], ['a', [p.x - 14, p.y - 22, p.x + 14, p.y - 5]], ['b', [p.x - 14, p.y + 5, p.x + 14, p.y + 22]]];
+    const sp = spots.find(([, r]) => !hit(r));
+    if (!sp) continue;
+    occ.push(dot, sp[1]); used.push(dot, sp[1]); stnShown.push({ st, x: p.x, y: p.y, side: sp[0] });
+  }
+  return used;
+}
+BM.reserve = placeStations;
+BM.onDraw = () => { if (map && S.cur) drawStations(); };
+/** A dot and a number at each placed station: the NBM value at the grid cell nearest the station.  Redrawn with the map, so it follows the statistic, window and hour. */
 function drawStations() {
   const size = map.getSize(), pad = 0.25, px = Math.round(size.x * pad), py = Math.round(size.y * pad), cssW = size.x + 2 * px, cssH = size.y + 2 * py, dpr = Math.min(2, window.devicePixelRatio || 1);
   if (!stnCanvas.parentNode) { stnCanvas.style.position = 'absolute'; stnCanvas.style.pointerEvents = 'none'; map.getPane('stn').appendChild(stnCanvas); }
   stnCanvas.width = Math.ceil(cssW * dpr); stnCanvas.height = Math.ceil(cssH * dpr); stnCanvas.style.width = cssW + 'px'; stnCanvas.style.height = cssH + 'px';
   L.DomUtil.setPosition(stnCanvas, map.containerPointToLayerPoint([-px, -py]));
   if (!S.stations || !S.cur || !S.G || !S.stn.length) return;
+  if (BM.pending()) return;                                          // the names are about to move; the basemap calls this again when it has placed them
+  if (!S.labels || !(BM.labelBoxes || []).length) placeStations([]);          // no names on the map (or the basemap is not loaded): nothing to keep clear of
   const ctx = stnCanvas.getContext('2d'), vals = S.cur.vals, kind = S.cur.kind, lut = LUTS[kind], dark = S.theme === 'dark';
-  ctx.scale(dpr, dpr); ctx.textBaseline = 'middle';
-  const ink = dark ? '#eef2f6' : '#141b24', halo = dark ? 'rgba(10,16,24,.88)' : 'rgba(255,255,255,.92)', placed = [];
-  for (const st of S.stn) {
-    if (st.idx == null) st.idx = cellAt(st.lat, st.lon);
-    if (st.idx < 0) continue;
-    const p = map.latLngToContainerPoint([st.lat, st.lon]), x = p.x + px, y = p.y + py;
-    if (x < 0 || y < 0 || x > cssW || y > cssH) continue;
-    const val = stnText(vals[st.idx], kind);
-    ctx.font = `700 11.5px ${FAM}`; const wv = ctx.measureText(val).width;
-    const bx = x - 5, by = y - 8, bw = wv + 14, bh = 16;
-    if (placed.some((q) => bx < q[0] + q[2] && bx + bw > q[0] && by < q[1] + q[3] && by + bh > q[1])) continue;
-    placed.push([bx, by, bw, bh]);
-    const c = lut[vals[st.idx]];
+  ctx.scale(dpr, dpr); ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+  const ink = dark ? '#eef2f6' : '#141b24', halo = dark ? 'rgba(10,16,24,.88)' : 'rgba(255,255,255,.92)';
+  for (const { st, x: cx, y: cy, side } of stnShown) {
+    const x = cx + px, y = cy + py, c = lut[vals[st.idx]];
     ctx.beginPath(); ctx.arc(x, y, 3.6, 0, 6.2832); ctx.fillStyle = c ? `rgb(${c & 255},${(c >> 8) & 255},${(c >> 16) & 255})` : (dark ? '#4a5663' : '#cfd6dd');
     ctx.fill(); ctx.lineWidth = 1.3; ctx.strokeStyle = dark ? '#e8ecf1' : '#18202a'; ctx.stroke();
-    ctx.lineJoin = 'round'; ctx.lineWidth = 3; ctx.strokeStyle = halo;
-    ctx.font = `700 11.5px ${FAM}`; ctx.strokeText(val, x + 7, y); ctx.fillStyle = ink; ctx.fillText(val, x + 7, y);
+    const val = stnText(vals[st.idx], kind);
+    ctx.font = `700 11.5px ${FAM}`; ctx.lineWidth = 3; ctx.strokeStyle = halo; ctx.fillStyle = ink;
+    const w = ctx.measureText(val).width, tx = side === 'r' ? x + 7 : side === 'l' ? x - 7 - w : x - w / 2, ty = side === 'a' ? y - 13 : side === 'b' ? y + 14 : y;
+    ctx.strokeText(val, tx, ty); ctx.fillText(val, tx, ty);
   }
 }
 
@@ -329,7 +349,7 @@ function wire() {
   $('#chkCounties').addEventListener('change', (e) => { S.counties = e.target.checked; BM.set({ counties: S.counties }); saveHash(); });
   $('#chkLabels').addEventListener('change', (e) => { S.labels = e.target.checked; BM.set({ labels: S.labels }); saveHash(); });
   $('#chkShore').addEventListener('change', (e) => { S.shore = e.target.checked; BM.set({ shore: S.shore }); saveHash(); });
-  $('#chkStations').addEventListener('change', (e) => { S.stations = e.target.checked; render(); saveHash(); });
+  $('#chkStations').addEventListener('change', (e) => { S.stations = e.target.checked; BM.redraw(); drawStations(); saveHash(); });
   $('#chkScale').addEventListener('change', (e) => { setScale(e.target.checked); saveHash(); });
   $('#rngOpacity').addEventListener('input', (e) => { S.opacity = +e.target.value / 100; if (wx) wx.raster.style.opacity = S.opacity; saveHash(); });
   $('#chkSmooth').addEventListener('change', (e) => { S.smooth = e.target.checked; render(); saveHash(); });
@@ -551,7 +571,7 @@ async function boot() {
   } catch (e) { console.error(e); $('#nodata').style.display = 'flex'; $('#runinfo').textContent = 'No data'; return; }
   if (typeof DecompressionStream === 'undefined') { $('#nodata').style.display = 'flex'; $('#nodata').textContent = 'This browser is too old to read the data files. Use a current Chrome, Edge, Safari or Firefox.'; return; }
   S.man = man; S.ix = C.index(man); S.G = C.makeGrid(man.grid); S.T0 = new Date(man.run.cycle);
-  try { const rs = await fetch(DATA + 'stations.json?g=' + encodeURIComponent(man.generated)); if (rs.ok) S.stn = (await rs.json()).stations.map((q) => ({ id: q[0], name: q[1], lat: q[2], lon: q[3] })); } catch (e) { /* no station labels */ }
+  try { const rs = await fetch(DATA + 'stations.json?g=' + encodeURIComponent(man.generated)); if (rs.ok) { S.stn = (await rs.json()).stations.map((q) => ({ id: q[0], name: q[1], lat: q[2], lon: q[3] })); BM.redraw(); } } catch (e) { /* no station labels */ }
   const lastH = Math.max(...man.run.hours);
   $('#runinfo').textContent = `NBM ${z(S.T0)} ${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(S.T0)} Run · To Hour ${lastH} · Built ${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(man.generated))}`;
   const stat = C.parseStat(h.s) || S.stat, win = C.WIN_BY[h.w] ? h.w : S.win, v = h.h ? +h.h : 24;
