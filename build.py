@@ -7,6 +7,8 @@ What it does
   2. For every forecast hour at which a window ends, reads that hour's snowfall (ASNOW) index and downloads the messages of the windows ending there (1, 6, 24, 48 and 72 hours long),
      with one HTTP Range request per run of neighbouring messages.
   3. Decodes each message, crops it to the domain, stores it as hundredths of an inch (u16) or whole percent (u8), and packs every frame as its own gzip member.
+  3b. Past hour 137 the full-suite runs have no snowfall.  The only field that goes on is the 6-hour mean (to hour 264) in the 00/06/12/18Z run one hour earlier, whose windows cover the
+     same clock hours; those frames are stored under this run's hour numbers (its hour minus 1) in the w6.mean file.
   4. Writes one file per statistic and window length ("w24.p50.bin" = every 24-hour frame of the 50th percentile) plus manifest.json, which holds the grid, the file list and each frame's
      end hour and byte range.  A frame's window starts at its end hour minus the window length.
 
@@ -87,6 +89,21 @@ def available_hours(cycle, procs: int = 16):
     return dict(sorted(out.items()))
 
 
+def available_ext(cycle, procs: int = 16):
+    """{frame hour: the 6-hour mean message} past hour 137, from the run one hour before.  Hours the file does not have yet are left out."""
+    comp = nbm.companion(cycle)
+    out = {}
+    with ThreadPoolExecutor(procs) as ex, requests.Session() as sess:
+        futs = {ex.submit(fetch_idx, sess, comp, h): h for h in nbm.EXT_FETCH}
+        for f in as_completed(futs):
+            ms = f.result()
+            if ms:
+                w = [m for m in nbm.wanted(ms, futs[f]) if m.kind == "mean" and m.length == 6]
+                if w:
+                    out[futs[f]] = w
+    return dict(sorted(out.items()))
+
+
 # ------------------------------------------------------------------------------------------------------ one forecast hour
 def dataset_of(m: nbm.Msg) -> str | None:
     """Which file a message belongs to ("w24.p90", "w6.mean", "w1.x3": window length, then the statistic), or None when this viewer does not store it."""
@@ -106,7 +123,7 @@ def dataset_of(m: nbm.Msg) -> str | None:
 
 def hour_job(args):
     """Worker: download and decode every snowfall message of one forecast hour.  Returns {(dataset, frame hour): packed gzip bytes}."""
-    cycle_iso, fh, msgs, win, level = args
+    cycle_iso, fh, msgs, win, level, shift = args       # shift: frame hour minus the message's own end hour (-1 for the earlier run that supplies hours past 137)
     cycle = datetime.fromisoformat(cycle_iso)
     url = nbm.url(cycle, fh)
     out, bad = {}, []
@@ -124,7 +141,7 @@ def hour_job(args):
                     if info["hours"] is not None and info["hours"] != m.length:
                         raise ValueError(f"message covers {info['hours']} h, index says {m.length}")
                     arr = nbm.to_pct(v) if m.kind == "prob" else nbm.to_cin(v)
-                    out[(dataset_of(m), m.t1)] = nbm.pack(arr, level)
+                    out[(dataset_of(m), m.t1 + shift)] = nbm.pack(arr, level)
                 except Exception as e:
                     bad.append((m.n, str(e)))
     return fh, out, bad
@@ -154,7 +171,7 @@ def make_manifest(cycle, entries, domain_name, win, lam, missing, hours):
     return dict(
         format=FORMAT,
         generated=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        run=dict(id=nbm.cycle_id(cycle), cycle=cycle.isoformat(), model="NBM v5 CONUS 2.5 km core", hours=hours),
+        run=dict(id=nbm.cycle_id(cycle), cycle=cycle.isoformat(), model="NBM v5 CONUS 2.5 km core", hours=hours, companion=nbm.cycle_id(nbm.companion(cycle))),
         domain=dict(name=domain_name, **nbm.DOMAINS[domain_name]),
         grid=dict(nx=i1 - i0, ny=j1 - j0, dx=lam.DX, x0=float(lam.x0 + i0 * lam.DX), y0=float(lam.y0 + j0 * lam.DX), lov=lam.LOV, latin=lam.LAT1, R=lam.R,
                   i0=i0, j0=j0, full_nx=lam.NX, full_ny=lam.NY),
@@ -202,8 +219,9 @@ def main(argv=None) -> int:
         return 1
     print(f"building run {nbm.cycle_id(cycle)}", flush=True)
     avail = available_hours(cycle)
-    hours = sorted(avail)
-    print(f"{len(avail)} forecast hours published, to hour {hours[-1] if hours else None}", flush=True)
+    ext = available_ext(cycle)
+    hours = sorted(set(avail) | {h + nbm.EXT_SHIFT for h in ext})
+    print(f"{len(avail)} forecast hours published, to hour {max(avail) if avail else None}; {len(ext)} more 6-hour means from the {nbm.cycle_id(nbm.companion(cycle))} run, to hour {hours[-1] if hours else None}", flush=True)
     if a.from_live and live_has(a.from_live, cycle, hours):
         print("the live site already has this run with every published hour: nothing to build")
         set_output(built="false")
@@ -215,11 +233,12 @@ def main(argv=None) -> int:
     outdir = Path(a.out) / nbm.cycle_id(cycle)
     outdir.mkdir(parents=True, exist_ok=True)
 
-    jobs = [(cycle.isoformat(), fh, ms, win, a.level) for fh, ms in avail.items()]
+    jobs = [(cycle.isoformat(), fh, ms, win, a.level, 0) for fh, ms in avail.items()]
+    jobs += [(nbm.companion(cycle).isoformat(), fh, ms, win, a.level, nbm.EXT_SHIFT) for fh, ms in ext.items()]
     frames, missing = {}, []
     with ProcessPoolExecutor(a.procs) as ex:
         for pass_ in range(2):
-            todo = jobs if pass_ == 0 else [j for j in jobs if j[1] in {m['hour'] for m in missing}]
+            todo = jobs if pass_ == 0 else [j for j in jobs if (j[1] + j[5]) in {m['hour'] for m in missing}]
             if not todo:
                 break
             missing = []
@@ -229,11 +248,11 @@ def main(argv=None) -> int:
                 try:
                     fh, out, bad = f.result()
                 except Exception as e:
-                    missing.append(dict(hour=j[1], error=str(e)))
+                    missing.append(dict(hour=j[1] + j[5], error=str(e)))
                     continue
                 frames.update(out)
                 for n, err in bad:
-                    missing.append(dict(hour=fh, msg=n, error=err))
+                    missing.append(dict(hour=fh + j[5], msg=n, error=err))
                 if k % 10 == 0 or k == len(futs):
                     print(f"  {k}/{len(futs)} hours decoded ({time.time() - t0:.0f} s)", flush=True)
             if not missing:

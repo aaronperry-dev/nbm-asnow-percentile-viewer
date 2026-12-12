@@ -176,7 +176,7 @@ function render() {
 }
 
 // ================================================================================== selection and loading
-const maxHour = () => 140;
+const maxHour = () => 270;
 function toast(msg, ms = 4200) {
   const t = $('#toast'); t.textContent = msg; t.style.display = 'block';
   clearTimeout(toast.t); toast.t = setTimeout(() => { t.style.display = 'none'; }, ms);
@@ -409,7 +409,7 @@ function aboutHtml() {
   if (d) h += `<p>${d.long}</p>`;
   else if (plan) h += `<p>This is a published NBM field, drawn cell for cell.</p>`;
   const mx = (ds) => Math.max(...(S.ix.sets[ds] || [0]));
-  h += `<h4>Data</h4><p>${SOURCE}. Run ${z(at(0))}. Published here: 1-hour windows to hour ${mx('w1.p50')}, 6-hour to ${mx('w6.p50')}, 24, 48 and 72-hour windows to ${mx('w72.p50')}. Percentiles are only drawn where NBM publishes them, so a 24, 48 or 72-hour window has none at some hours (the slider skips them). Running Total adds the means, to hour ${mx('w72.mean')}. Windows of 6 hours and longer begin one hour before the run time. Built ${new Date(S.man.generated).toLocaleString()}.</p>`;
+  h += `<h4>Data</h4><p>${SOURCE}. Run ${z(at(0))}. Published here: 1-hour windows to hour ${mx('w1.p50')}, 6-hour to ${mx('w6.p50')}, 24, 48 and 72-hour windows to ${mx('w72.p50')}. Percentiles are only drawn where NBM publishes them, so a 24, 48 or 72-hour window has none at some hours (the slider skips them). Running Total adds the means. Past hour ${mx('w72.mean')} the only snowfall field NBM publishes is the 6-hour mean, to hour ${mx('w6.mean')}; it comes from the 00/06/12/18Z run an hour earlier (${S.man.run.companion || 'n/a'}), whose windows cover the same clock hours. Windows of 6 hours and longer begin one hour before the run time. Built ${new Date(S.man.generated).toLocaleString()}.</p>`;
   return h;
 }
 function helpHtml() {

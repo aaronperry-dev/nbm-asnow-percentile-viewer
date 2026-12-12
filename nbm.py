@@ -32,6 +32,11 @@ LAST_HOUR = 137                  # the last 6-hour window ends here; the files g
 
 # hours of the run at which some window ends: every hour to 48 (1-hour windows) and every 6 h from hour 5 (6, 24, 48, 72-hour windows)
 FETCH_HOURS = sorted(set(range(1, 49)) | set(range(5, LAST_HOUR + 1, 6)))
+# Past hour 137 only one snowfall field exists: the 6-hour mean, out to forecast hour 264 in the 00/06/12/18Z runs (the full-suite runs stop at 137).  Those runs start one hour before
+# the full-suite run, and their windows (ending 144, 150 ... 264) cover the same clock hours as this run's windows ending 143, 149 ... 263.
+EXT_FETCH = list(range(144, 265, 6))
+EXT_SHIFT = -1
+LAST_FRAME = 263
 # exceedance thresholds of each window length, as published (meters) and shown (inches)
 THR_M = {1: [0.00254, 0.0127, 0.0254, 0.0381, 0.0508, 0.0635, 0.0762, 0.1016],
          6: [0.00254, 0.0254, 0.0508, 0.1016, 0.1524, 0.2032, 0.254, 0.3048],
@@ -109,6 +114,11 @@ def url(cycle: datetime, fh: int) -> str:
 
 def cycle_id(cycle: datetime) -> str:
     return f"{cycle:%Y%m%dT%H}"
+
+
+def companion(cycle: datetime) -> datetime:
+    """The 00/06/12/18Z run one hour before a full-suite run: it carries the 6-hour mean to hour 264."""
+    return cycle - timedelta(hours=1)
 
 
 def candidate_cycles(now: datetime | None = None, n: int = 6):

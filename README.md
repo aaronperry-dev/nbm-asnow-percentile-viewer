@@ -27,10 +27,10 @@ The page draws NBM's published fields as they are. **Percentiles are never added
 | You pick | What is drawn |
 |---|---|
 | 1, 6, 24, 48, 72 Hours | NBM's own field, cell for cell. If NBM publishes no such window ending at an hour, the slider skips that hour. |
-| Running Total | From forecast hour -1 to the chosen hour. The mean is a sum of NBM's mean fields (exact; the archive's own running total equals the cumulative sum of its 6-hour amounts) and runs to hour 137. Percentiles are NBM's own and exist only at hours 5, 23, 47 and 71, where a published window starts at hour -1. |
+| Running Total | From forecast hour -1 to the chosen hour. The mean is a sum of NBM's mean fields (exact; the archive's own running total equals the cumulative sum of its 6-hour amounts) and runs to hour 263. Percentiles are NBM's own and exist only at hours 5, 23, 47 and 71, where a published window starts at hour -1. |
 | Chance of at least X | NBM's own field for that window length (1, 6, 24, 48, 72 hours only). Never summed. |
 
-There is no 3 or 12 hour window: NBM does not publish them, and summing percentile fields gives wrong results (measured: low and middle percentiles come out far too low, and a summed running-total percentile could fall as time went on). The mean ends at hour 137; the 00/06/12/18Z runs publish 6-hour means to hour 264, and adding them would extend it. That is not built.
+There is no 3 or 12 hour window: NBM does not publish them, and summing percentile fields gives wrong results (measured: low and middle percentiles come out far too low, and a summed running-total percentile could fall as time went on). Past hour 137 the full-suite runs have no snowfall at all. The only field that goes on is the 6-hour mean, to hour 264, in the 00/06/12/18Z run one hour earlier (its windows cover the same clock hours as this run's windows ending 143, 149 ... 263). The build adds those frames to the 6-hour mean, so the 6 Hours mean and the Running Total mean run to hour 263. Percentiles, chances and the 1, 24, 48 and 72 hour windows end at 137 (1 hour at 48).
 
 Not determined: whether the exceedance fields in the GRIB2 files are the raw or the calibrated variant (the NOAA archive has both).
 
@@ -40,7 +40,7 @@ Not determined: whether the exceedance fields in the GRIB2 files are the raw or 
 NOAA AWS (NBM core GRIB2)  ->  build.py (GitHub Actions)  ->  data/*.bin + manifest.json  ->  index.html + app.js (browser)
 ```
 
-* `build.py` picks the newest 01/07/13/19Z run whose hour-137 files are out, downloads only the snowfall messages (one HTTP Range request per forecast hour, using the `.idx` files), crops to the Northeast, and stores snowfall as hundredths of an inch (`u16`) and probabilities as whole percent (`u8`). Every frame is its own gzip member, one file per statistic and window (`w1.p50.bin`, `w6.x2.bin`, `w24.mean.bin` ...), with the byte range of each frame in `manifest.json`. A full build is about 90 seconds and 23 MB (63 forecast hours, 126 files).
+* `build.py` picks the newest 01/07/13/19Z run whose hour-137 files are out, downloads only the snowfall messages (one HTTP Range request per forecast hour, using the `.idx` files), crops to the Northeast, and stores snowfall as hundredths of an inch (`u16`) and probabilities as whole percent (`u8`). Every frame is its own gzip member, one file per statistic and window (`w1.p50.bin`, `w6.x2.bin`, `w24.mean.bin` ...), with the byte range of each frame in `manifest.json`. A full build is about 100 seconds and 24 MB (84 forecast hours, 126 files).
 * `app.js` fetches the one file a map needs (and, for the running-total mean, the frames that add up to it), and paints the result on a canvas by sampling the NBM Lambert grid for every screen pixel. Clicking the map reads that one cell's whole distribution with Range requests, so the point panel does not download the map files.
 * `core.js` holds the color ramps, the rules for which windows and statistics exist (`plan`), and the grid math. It is tested in Node.
 
@@ -77,6 +77,6 @@ Tests: `python -m pytest tests/test_nbm.py` and `node --test tests/core.test.js`
 
 ## Limits
 
-* Northeast US only by default; forecasts end at hour 137.
+* Northeast US only by default (Northeast, New England, East US crops are built in; the CONUS west and Alaska are not drawn). Percentiles end at hour 137, the 6-hour and running-total means at hour 263.
 * NBM is itself a statistical blend. Percentiles describe NBM's spread of outcomes, not a verified probability for a point.
 * Snowfall is NBM's own (ASNOW) with its snow-to-liquid ratio.

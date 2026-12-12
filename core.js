@@ -129,7 +129,7 @@ function plan(ix, stat, win, v) {
   if (!parts || !parts.length) return null;
   return { parts, from, to, native: parts.length === 1, exact: stat.t === 'mean' };
 }
-function validHours(ix, stat, win, maxHour = 140) {
+function validHours(ix, stat, win, maxHour = 270) {
   const out = [];
   for (let v = 1; v <= maxHour; v++) if (plan(ix, stat, win, v)) out.push(v);
   return out;
