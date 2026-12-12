@@ -1,6 +1,6 @@
 # NBM Snowfall Percentile Viewer
 
-A GitHub Pages viewer for the **National Blend of Models (NBM) v5 snowfall probability fields** on NBM's native 2.5 km grid, for the Northeast US. It shows the 15 published percentiles (1st to 99th), the mean, and the chance of reaching set amounts, in 1, 3, 6, 12, 24, 48 and 72 hour windows and as a running total.
+A GitHub Pages viewer for the **National Blend of Models (NBM) v5 snowfall probability fields** on NBM's native 2.5 km grid, for the Northeast US. It shows the 15 published percentiles (1st to 99th), the mean, and the chance of reaching set amounts, in 1, 6, 24, 48 and 72 hour windows, plus a running total of the mean.
 
 Data compiled and map created by Aaron Perry (aaronperry-dev.github.io). Source: NOAA/NWS National Blend of Models, from the public AWS bucket `noaa-nbm-grib2-pds`.
 
@@ -22,27 +22,15 @@ NBM runs every hour, but **only the 01, 07, 13 and 19Z runs carry the full winte
 
 Windows of 6 hours and longer start at forecast hour -1, so they line up with 00/06/12/18Z clock times (the 13Z run's first window is 12Z to 18Z). Percentile windows of 24, 48 and 72 hours end every 6 hours to roughly hour 83 to 89 and then every 12 hours to hour 137 (the exact hours depend on the cycle; the page reads them from the data). Means for the longer windows end every 6 hours to hour 137.
 
-The page uses a published field wherever one exists and builds the rest:
+The page draws NBM's published fields as they are. **Percentiles are never added up.** Only the Running Total adds anything.
 
 | You pick | What is drawn |
 |---|---|
-| 1, 6, 24, 48, 72 Hours | NBM's own field when it exists for that hour. Otherwise a tiling of NBM's published windows (the fewest pieces) labelled "Estimate" for percentiles. |
-| 3 Hours, 12 Hours | Sums of 1-hour (3 h) or 6-hour (12 h) fields. Not published by NBM. |
-| Running Total | From forecast hour -1 to the chosen hour. The percentile is NBM's own at hours 5, 23, 47 and 71 and a sum of published windows elsewhere. |
-| Chance of at least X | Always NBM's own field for that window length. Probabilities are never summed, so they are not offered for 3 h, 12 h or running totals. |
+| 1, 6, 24, 48, 72 Hours | NBM's own field, cell for cell. If NBM publishes no such window ending at an hour, the slider skips that hour. |
+| Running Total | From forecast hour -1 to the chosen hour. The mean is a sum of NBM's mean fields (exact; the archive's own running total equals the cumulative sum of its 6-hour amounts) and runs to hour 137. Percentiles are NBM's own and exist only at hours 5, 23, 47 and 71, where a published window starts at hour -1. |
+| Chance of at least X | NBM's own field for that window length (1, 6, 24, 48, 72 hours only). Never summed. |
 
-Means can be added exactly in principle (NBM builds its 24, 48 and 72 hour totals by adding 6-hour forecasts, and the archive's running total equals the cumulative sum of its 6-hour amounts exactly). The mean ends at hour 137 here. The 00/06/12/18Z runs publish 6-hour means to hour 264; adding them would extend the mean but is not built.
-
-### Read this: derived percentiles are estimates
-
-Percentiles do not add. Adding percentile maps assumes every window comes in at the same extreme at the same time. Measured on real runs (Northeast domain, median of sum divided by NBM's own field, cells where NBM has at least 0.1 in):
-
-| Percentile | 1st | 5th | 10th | 25th | 50th | 75th | 90th | 95th | 99th |
-|---|---|---|---|---|---|---|---|---|---|
-| Six 1-hour fields into a 6-hour field (18Z run) | 0.00 | 0.00 | 0.00 | 0.00 | 0.20 | 0.72 | 1.02 | 1.21 | 1.49 |
-| Four 6-hour fields into a 24-hour field (13Z run) | 0.00 | 0.13 | 0.24 | 0.43 | 0.39 | 0.83 | 1.00 | 1.00 | 1.11 |
-
-A ratio under 1 means the sum is too low. The low and middle percentiles read too low. The high end is about right when adding 6-hour windows and too high when adding 1-hour windows. Treat those maps as a rough guide to the spread and trust the mean and the published windows more. Estimates carry an "Estimate" badge on the legend, in the point panel and on exported PNGs.
+There is no 3 or 12 hour window: NBM does not publish them, and summing percentile fields gives wrong results (measured: low and middle percentiles come out far too low, and a summed running-total percentile could fall as time went on). The mean ends at hour 137; the 00/06/12/18Z runs publish 6-hour means to hour 264, and adding them would extend it. That is not built.
 
 Not determined: whether the exceedance fields in the GRIB2 files are the raw or the calibrated variant (the NOAA archive has both).
 
@@ -53,7 +41,7 @@ NOAA AWS (NBM core GRIB2)  ->  build.py (GitHub Actions)  ->  data/*.bin + manif
 ```
 
 * `build.py` picks the newest 01/07/13/19Z run whose hour-137 files are out, downloads only the snowfall messages (one HTTP Range request per forecast hour, using the `.idx` files), crops to the Northeast, and stores snowfall as hundredths of an inch (`u16`) and probabilities as whole percent (`u8`). Every frame is its own gzip member, one file per statistic and window (`w1.p50.bin`, `w6.x2.bin`, `w24.mean.bin` ...), with the byte range of each frame in `manifest.json`. A full build is about 90 seconds and 23 MB (63 forecast hours, 126 files).
-* `app.js` fetches the one file a map needs, adds frames where a window has to be built, and paints the result on a canvas by sampling the NBM Lambert grid for every screen pixel. Clicking the map reads that one cell's whole distribution with Range requests, so the point panel does not download the map files.
+* `app.js` fetches the one file a map needs (and, for the running-total mean, the frames that add up to it), and paints the result on a canvas by sampling the NBM Lambert grid for every screen pixel. Clicking the map reads that one cell's whole distribution with Range requests, so the point panel does not download the map files.
 * `core.js` holds the color ramps, the rules for which windows and statistics exist (`plan`), and the grid math. It is tested in Node.
 
 ## Setup

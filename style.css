@@ -114,7 +114,14 @@ body.dark #map { background: #0d1721; }
   #timelab span { display: none; }
   #timebar { flex-wrap: wrap; }
   #slider { order: 5; flex-basis: 100%; }
-  #legend { bottom: 170px; }
+  #legend { bottom: 170px; left: 8px; padding: 6px 8px 5px; max-width: min(300px, calc(100vw - 16px)); }
+  #legend .lt { font-size: 12px; }
+  #legend .ls { font-size: 11px; margin-bottom: 4px; }
+  #legend .cell { min-width: 17px; }
+  #legend .cell span { font-size: 10px; top: 13px; }
+  #legend .bar { margin: 0 12px 15px 6px; }
+  #legend .cell i { height: 9px; }
+  #legend .end { top: 12px; font-size: 10px; }
   #point { bottom: 170px; }
   .pop { left: 10px; right: 10px; width: auto; top: auto; bottom: 10px; max-height: 70%; }
   .leaflet-bottom.leaflet-right, .leaflet-bottom.leaflet-left { margin-bottom: 108px; }

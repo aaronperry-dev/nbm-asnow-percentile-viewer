@@ -50,10 +50,10 @@ function legendClasses(kind) {
 const PCTS = [1, 5, 10, 20, 25, 30, 40, 50, 60, 70, 75, 80, 90, 95, 99];
 // lens: the published window lengths a window may be built from, preferring the fewest pieces.  prob: the window has NBM's own chance-of-at-least fields (published windows only, never added up).
 const WINDOWS = [
-  { key: '1', label: '1 Hour', len: 1, lens: [1], prob: true }, { key: '3', label: '3 Hours', len: 3, lens: [1], prob: false },
-  { key: '6', label: '6 Hours', len: 6, lens: [6], prob: true }, { key: '12', label: '12 Hours', len: 12, lens: [6], prob: false },
-  { key: '24', label: '24 Hours', len: 24, lens: [24, 6], prob: true }, { key: '48', label: '48 Hours', len: 48, lens: [48, 24, 6], prob: true },
-  { key: '72', label: '72 Hours', len: 72, lens: [72, 48, 24, 6], prob: true }, { key: 'run', label: 'Running Total', len: 0, lens: [72, 48, 24, 6], prob: false },
+  { key: '1', label: '1 Hour', len: 1, lens: [1], prob: true },
+  { key: '6', label: '6 Hours', len: 6, lens: [6], prob: true },
+  { key: '24', label: '24 Hours', len: 24, lens: [24], prob: true }, { key: '48', label: '48 Hours', len: 48, lens: [48], prob: true },
+  { key: '72', label: '72 Hours', len: 72, lens: [72], prob: true }, { key: 'run', label: 'Running Total', len: 0, lens: [72, 48, 24, 6], prob: false },
 ];
 const RUN_START = -1;          // windows of 6 h and longer start at forecast hour -1: the 13Z run's first 6-hour window is 12Z to 18Z
 const WIN_BY = Object.fromEntries(WINDOWS.map((w) => [w.key, w]));
@@ -103,6 +103,12 @@ function plan(ix, stat, win, v) {
     const k = thrIndex(ix, L, stat.thr);
     return k < 0 ? null : 'w' + L + '.x' + k;
   };
+  // Percentiles of a running total are published only where a window starts at the run's beginning (hours 5, 23, 47, 71).  Adding percentile fields from there on gives a
+  // total that can fall as time goes on, so those hours are left out; the mean (which adds exactly) runs on.
+  if (stat.t === 'pct' && win === 'run') {
+    const L = to - from, ds = nameFor(L);
+    return spec.lens.includes(L) && has(ds, v) ? { parts: [{ ds, h: v, L }], from, to, native: true, exact: false } : null;
+  }
   if (stat.t === 'prob') {
     if (!spec.prob) return null;
     const ds = nameFor(spec.len);
