@@ -100,7 +100,13 @@ test('the running total starts at hour -1 and is a published window where one st
   assert.deepEqual(C.validHours(ix, P90, 'run'), [5, 23, 47, 71]);
   assert.equal(C.plan(ix, P90, 'run', 29), null);
   const p = C.plan(ix, MEAN, 'run', 29);
-  assert.equal(p.native, false); assert.equal(p.exact, true); assert.equal(p.parts.reduce((s, x) => s + x.L, 0), 30);
+  assert.equal(p.native, false); assert.deepEqual(p.parts.map((x) => x.L), [6, 6, 6, 6, 6]); assert.equal(p.parts.reduce((s, x) => s + x.L, 0), 30);
+  // every hour adds to the one before: the pieces at hour h are the pieces at h-6 plus one more 6-hour window
+  let prev = [];
+  for (const v of C.validHours(ix, MEAN, 'run')) {
+    const q = C.plan(ix, MEAN, 'run', v).parts.map((x) => x.ds + '@' + x.h);
+    assert.deepEqual(q.slice(0, prev.length), prev, 'hour ' + v); assert.ok(q.length >= prev.length); prev = q;
+  }
   assert.equal(C.plan(ix, P90, 'run', 6), null);          // no window ends at hour 6
 });
 
@@ -118,7 +124,10 @@ test('a missing frame breaks only the windows that need it', () => {
   const h2 = JSON.parse(JSON.stringify(hours)); h2.datasets['w6.p90'].hours = h2.datasets['w6.p90'].hours.filter((h) => h !== 17);
   const i2 = C.index(h2);
   assert.equal(C.plan(i2, P90, '6', 17), null);
-  assert.equal(C.plan(i2, MEAN, 'run', 29).parts.length, 2);
+  assert.equal(C.plan(i2, MEAN, 'run', 29).parts.length, 5);                        // the percentile frame is not part of a mean total
+  const h3 = JSON.parse(JSON.stringify(hours)); h3.datasets['w6.mean'].hours = h3.datasets['w6.mean'].hours.filter((h) => h !== 17);
+  assert.equal(C.plan(C.index(h3), MEAN, 'run', 29), null);                            // a running total needs every 6-hour mean before it
+  assert.ok(C.plan(C.index(h3), MEAN, 'run', 11));
   assert.ok(C.plan(i2, P90, '24', 23).native);         // published 24-hour field does not need the 6-hour one
   assert.ok(C.plan(i2, P90, '1', 17));
 });
