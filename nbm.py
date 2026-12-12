@@ -1,12 +1,15 @@
 """NBM snowfall percentile grids: where they are, how to read one message out of a 170 MB file, and how a message becomes a cropped, quantized array.
 
 NOAA's National Blend of Models (v5) publishes its CONUS "core" GRIB2 files on AWS (noaa-nbm-grib2-pds).  Every file has a .idx index, so one message can be fetched with an
-HTTP Range request instead of the whole file.  Snowfall (ASNOW) is published as
+HTTP Range request instead of the whole file.  Only the 01, 07, 13 and 19Z runs carry the full winter snowfall suite (the 00/06/12/18Z runs stop their 6-hour percentiles at hour 54
+and have no 24/48/72-hour windows).  Snowfall (ASNOW) in a 01/07/13/19Z run, read from the files of 2026-12-11, is published as
 
-  * 1-hour windows  (f001..f048):  15 percentiles (1..99), the mean, and 8 exceedance probabilities
-  * 6-hour windows  (f006..f054, every 6 h): the same 24 fields
-  * 6-hour windows  (f060..f264, every 6 h): the mean only
+  * 1-hour windows  ending at hours 1..48:                       15 percentiles (1..99), the mean, 8 exceedance probabilities
+  * 6-hour windows  ending at hours 5, 11, ... 137:              the same, 8 probabilities
+  * 24-hour windows ending at hours 23, 29, ... 83, then 95, 107, 119, 131 (the mean every 6 h to 137):   percentiles, mean, 10 probabilities
+  * 48- and 72-hour windows, the same way
 
+Windows are aligned to 00/06/12/18Z valid times: they start at forecast hour -1 (the 13Z run's first 6-hour window is 12Z to 18Z), so a window's start is its end minus its length.
 The grid is the NDFD CONUS 2.5 km Lambert conformal grid.  Values are accumulated snowfall in meters.
 """
 from __future__ import annotations
@@ -23,17 +26,18 @@ PCTS = [1, 5, 10, 20, 25, 30, 40, 50, 60, 70, 75, 80, 90, 95, 99]
 M_TO_IN = 39.37007874
 CIN = 100.0                      # stored snowfall is hundredths of an inch (u16), so sums of many windows do not drift by rounding
 U16_MAX = 65535
-CYCLES = (0, 6, 12, 18)          # the cycles with the full forecast range; the hourly cycles in between are shorter
-PCT_MAX_HOUR = 54                # last hour that carries percentile windows (the 6-hour window 48-54)
-MEAN_MAX_HOUR = 264
+CYCLES = (1, 7, 13, 19)          # the runs with the full winter snowfall suite
+WLENS = (1, 6, 24, 48, 72)       # window lengths NBM publishes
+LAST_HOUR = 137                  # the last 6-hour window ends here; the files go to forecast hour 140
 
-# the 6-hour mean windows end every 6 h out to 264; 1-hour windows end every hour out to 48; 6-hour percentile windows end every 6 h out to 54
-H1_HOURS = list(range(1, 49))
-H6_HOURS = list(range(6, PCT_MAX_HOUR + 1, 6))
-M6_HOURS = list(range(6, MEAN_MAX_HOUR + 1, 6))
+# hours of the run at which some window ends: every hour to 48 (1-hour windows) and every 6 h from hour 5 (6, 24, 48, 72-hour windows)
+FETCH_HOURS = sorted(set(range(1, 49)) | set(range(5, LAST_HOUR + 1, 6)))
 # exceedance thresholds of each window length, as published (meters) and shown (inches)
 THR_M = {1: [0.00254, 0.0127, 0.0254, 0.0381, 0.0508, 0.0635, 0.0762, 0.1016],
-         6: [0.00254, 0.0254, 0.0508, 0.1016, 0.1524, 0.2032, 0.254, 0.3048]}
+         6: [0.00254, 0.0254, 0.0508, 0.1016, 0.1524, 0.2032, 0.254, 0.3048],
+         24: [0.00254, 0.0254, 0.0508, 0.1016, 0.1524, 0.2032, 0.254, 0.3048, 0.4572, 0.6096],
+         48: [0.0254, 0.0508, 0.1016, 0.1524, 0.2032, 0.3048, 0.4572, 0.6096, 0.762, 0.9144],
+         72: [0.0254, 0.1016, 0.1524, 0.2032, 0.3048, 0.4572, 0.6096, 0.762, 0.9144, 1.219]}
 THR_IN = {w: [round(t * M_TO_IN, 1) for t in v] for w, v in THR_M.items()}
 
 
@@ -108,12 +112,12 @@ def cycle_id(cycle: datetime) -> str:
 
 
 def candidate_cycles(now: datetime | None = None, n: int = 6):
-    """The latest n full-range cycles at or before now, newest first."""
+    """The latest n full-suite cycles (01/07/13/19Z) at or before now, newest first."""
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     c = now.replace(minute=0, second=0, microsecond=0)
     while c.hour not in CYCLES:
         c -= timedelta(hours=1)
-    return [c - timedelta(hours=6 * k) for k in range(n)]
+    return [c - timedelta(hours=6 * k) for k in range(n)]          # the full-suite cycles are 6 h apart
 
 
 @dataclass(frozen=True)
@@ -133,7 +137,7 @@ class Msg:
         return self.t1 - self.t0
 
 
-_WIN = re.compile(r"^(\d+)-(\d+) hour acc")
+_WIN = re.compile(r"^(-?\d+)-(\d+) hour acc")          # the start can be negative: -1-23 is the 24 hours that begin one hour before the 13Z run
 _PCT = re.compile(r"^(\d+)% level$")
 _THR = re.compile(r"^prob >([0-9.]+)$")
 
@@ -166,9 +170,9 @@ def parse_idx(text: str) -> list[Msg]:
     return out
 
 
-def wanted(msgs: list[Msg]) -> list[Msg]:
-    """Windows this viewer shows: 1-hour and 6-hour, every statistic."""
-    return [m for m in msgs if m.length in (1, 6)]
+def wanted(msgs: list[Msg], fh: int) -> list[Msg]:
+    """Messages of the file for forecast hour fh that this viewer stores: windows of a published length that END at fh (later files repeat some earlier windows' probabilities)."""
+    return [m for m in msgs if m.length in WLENS and m.t1 == fh]
 
 
 def byte_groups(msgs: list[Msg]) -> list[list[Msg]]:

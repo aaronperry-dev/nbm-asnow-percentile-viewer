@@ -3,10 +3,12 @@
     python build.py --out site/data [--procs 4] [--from-live https://user.github.io/repo] [--domain northeast] [--cycle 2026121112]
 
 What it does
-  1. Picks the newest 00/06/12/18Z run whose 6-hour percentile windows are all out (forecast hour 54 exists), or the run named with --cycle.
-  2. For every forecast hour, reads that hour's snowfall (ASNOW) index and downloads the snowfall messages with one HTTP Range request per hour (they sit side by side in the file).
+  1. Picks the newest 01/07/13/19Z run (the ones with the full winter snowfall suite) whose last 6-hour window, ending at forecast hour 137, is out, or the run named with --cycle.
+  2. For every forecast hour at which a window ends, reads that hour's snowfall (ASNOW) index and downloads the messages of the windows ending there (1, 6, 24, 48 and 72 hours long),
+     with one HTTP Range request per run of neighbouring messages.
   3. Decodes each message, crops it to the domain, stores it as hundredths of an inch (u16) or whole percent (u8), and packs every frame as its own gzip member.
-  4. Writes one file per statistic and window ("h1.p50.bin" = every 1-hour frame of the 50th percentile) plus manifest.json, which holds the grid, the file list and each frame's byte range.
+  4. Writes one file per statistic and window length ("w24.p50.bin" = every 24-hour frame of the 50th percentile) plus manifest.json, which holds the grid, the file list and each frame's
+     end hour and byte range.  A frame's window starts at its end hour minus the window length.
 
 --from-live: a scheduled poll passes the site's address.  If that site already has this run with every forecast hour that NOAA has published, nothing is built and "built=false" goes to
 $GITHUB_OUTPUT, so the deploy is skipped.  A push or a manual run builds everything.
@@ -27,7 +29,7 @@ import requests
 
 import nbm
 
-FORMAT = 1
+FORMAT = 2
 RETRIES = 4
 UA = {"User-Agent": "nbm-snowfall-percentile-viewer (github.com/aaronperry-dev)"}
 
@@ -63,23 +65,23 @@ def pick_cycle(sess, forced: str | None):
     else:
         cands = nbm.candidate_cycles()
     for c in cands:
-        m54 = fetch_idx(sess, c, nbm.PCT_MAX_HOUR)
-        if m54 and any(m.kind == "pct" and m.length == 6 for m in m54):
+        last = fetch_idx(sess, c, nbm.LAST_HOUR)
+        if last and any(m.kind == "pct" and m.length == 6 and m.t1 == nbm.LAST_HOUR for m in last):
             return c
-        print(f"cycle {nbm.cycle_id(c)}: forecast hour {nbm.PCT_MAX_HOUR} is not out yet", flush=True)
+        print(f"cycle {nbm.cycle_id(c)}: forecast hour {nbm.LAST_HOUR} is not out yet", flush=True)
     return None
 
 
 def available_hours(cycle, procs: int = 16):
     """{forecast hour: its wanted messages} for every hour of the run that has been published."""
-    hours = sorted(set(nbm.H1_HOURS) | set(nbm.M6_HOURS))
+    hours = nbm.FETCH_HOURS
     out = {}
     with ThreadPoolExecutor(procs) as ex, requests.Session() as sess:
         futs = {ex.submit(fetch_idx, sess, cycle, h): h for h in hours}
         for f in as_completed(futs):
             ms = f.result()
             if ms:
-                w = nbm.wanted(ms)
+                w = nbm.wanted(ms, futs[f])
                 if w:
                     out[futs[f]] = w
     return dict(sorted(out.items()))
@@ -87,27 +89,18 @@ def available_hours(cycle, procs: int = 16):
 
 # ------------------------------------------------------------------------------------------------------ one forecast hour
 def dataset_of(m: nbm.Msg) -> str | None:
-    """Which file a message belongs to, or None when this viewer does not store it."""
-    if m.length == 1:
-        pre = "h1"
-        if m.t1 not in nbm.H1_HOURS:
-            return None
-    elif m.length == 6:
-        pre = "h6"
-        if m.t1 not in nbm.M6_HOURS:
-            return None
-    else:
+    """Which file a message belongs to ("w24.p90", "w6.mean", "w1.x3": window length, then the statistic), or None when this viewer does not store it."""
+    if m.length not in nbm.WLENS:
         return None
+    pre = f"w{m.length}"
     if m.kind == "mean":
-        return "h1.mean" if m.length == 1 else "m6.mean"
-    if m.length == 6 and m.t1 > nbm.PCT_MAX_HOUR:
-        return None
+        return f"{pre}.mean"
     if m.kind == "pct":
         return f"{pre}.p{m.pct:02d}"
     if m.kind == "prob":
         thr = nbm.THR_M[m.length]
         k = min(range(len(thr)), key=lambda q: abs(thr[q] - m.thr_m))
-        return f"{pre}.x{k}" if abs(thr[k] - m.thr_m) < 1e-4 else None
+        return f"{pre}.x{k}" if abs(thr[k] - m.thr_m) < 1e-3 else None
     return None
 
 
@@ -156,27 +149,27 @@ def write_datasets(frames: dict, outdir: Path, shape: tuple[int, int]):
     return entries
 
 
-def make_manifest(cycle, entries, domain_name, win, lam, missing, mean_hours):
+def make_manifest(cycle, entries, domain_name, win, lam, missing, hours):
     j0, j1, i0, i1 = win
     return dict(
         format=FORMAT,
         generated=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        run=dict(id=nbm.cycle_id(cycle), cycle=cycle.isoformat(), model="NBM v5 CONUS 2.5 km core", mean_hours=mean_hours),
+        run=dict(id=nbm.cycle_id(cycle), cycle=cycle.isoformat(), model="NBM v5 CONUS 2.5 km core", hours=hours),
         domain=dict(name=domain_name, **nbm.DOMAINS[domain_name]),
         grid=dict(nx=i1 - i0, ny=j1 - j0, dx=lam.DX, x0=float(lam.x0 + i0 * lam.DX), y0=float(lam.y0 + j0 * lam.DX), lov=lam.LOV, latin=lam.LAT1, R=lam.R,
                   i0=i0, j0=j0, full_nx=lam.NX, full_ny=lam.NY),
         percentiles=nbm.PCTS,
-        windows=dict(h1=dict(hours=nbm.H1_HOURS, thr=nbm.THR_IN[1]), h6=dict(hours=nbm.H6_HOURS, thr=nbm.THR_IN[6]), m6=dict(hours=nbm.M6_HOURS)),
+        windows={str(w): dict(thr=nbm.THR_IN[w]) for w in nbm.WLENS},
         datasets=entries,
         missing=missing,
     )
 
 
-def live_has(site: str, cycle, mean_hours) -> bool:
+def live_has(site: str, cycle, hours) -> bool:
     try:
         man = requests.get(site.rstrip("/") + "/data/manifest.json", headers=UA, timeout=30).json()
         r = man["run"]
-        return man.get("format") == FORMAT and r["id"] == nbm.cycle_id(cycle) and r["mean_hours"] == mean_hours and not man.get("missing")
+        return man.get("format") == FORMAT and r["id"] == nbm.cycle_id(cycle) and r["hours"] == hours and not man.get("missing")
     except Exception:
         return False
 
@@ -209,9 +202,9 @@ def main(argv=None) -> int:
         return 1
     print(f"building run {nbm.cycle_id(cycle)}", flush=True)
     avail = available_hours(cycle)
-    mean_hours = sorted(h for h, ms in avail.items() if any(m.kind == "mean" and m.length == 6 for m in ms))
-    print(f"{len(avail)} forecast hours published; 6-hour means to hour {mean_hours[-1] if mean_hours else None}", flush=True)
-    if a.from_live and live_has(a.from_live, cycle, mean_hours):
+    hours = sorted(avail)
+    print(f"{len(avail)} forecast hours published, to hour {hours[-1] if hours else None}", flush=True)
+    if a.from_live and live_has(a.from_live, cycle, hours):
         print("the live site already has this run with every published hour: nothing to build")
         set_output(built="false")
         return 0
@@ -252,7 +245,7 @@ def main(argv=None) -> int:
         return 1
 
     entries = write_datasets(frames, outdir, shape)
-    man = make_manifest(cycle, entries, a.domain, win, lam, missing, mean_hours)
+    man = make_manifest(cycle, entries, a.domain, win, lam, missing, hours)
     (Path(a.out) / "manifest.json").write_text(json.dumps(man, separators=(",", ":")))
     size = sum(p.stat().st_size for p in outdir.glob("*.bin"))
     print(f"wrote {len(entries)} files, {size / 1e6:.1f} MB, in {time.time() - t0:.0f} s; {len(missing)} messages missing", flush=True)

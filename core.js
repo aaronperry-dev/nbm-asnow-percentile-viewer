@@ -48,10 +48,14 @@ function legendClasses(kind) {
 
 // ================================================================================== statistics and windows
 const PCTS = [1, 5, 10, 20, 25, 30, 40, 50, 60, 70, 75, 80, 90, 95, 99];
+// lens: the published window lengths a window may be built from, preferring the fewest pieces.  prob: the window has NBM's own chance-of-at-least fields (published windows only, never added up).
 const WINDOWS = [
-  { key: '1', label: '1 Hour', len: 1 }, { key: '3', label: '3 Hours', len: 3 }, { key: '6', label: '6 Hours', len: 6 }, { key: '12', label: '12 Hours', len: 12 },
-  { key: '24', label: '24 Hours', len: 24 }, { key: '48', label: '48 Hours', len: 48 }, { key: '72', label: '72 Hours', len: 72 }, { key: 'run', label: 'Running Total', len: 0 },
+  { key: '1', label: '1 Hour', len: 1, lens: [1], prob: true }, { key: '3', label: '3 Hours', len: 3, lens: [1], prob: false },
+  { key: '6', label: '6 Hours', len: 6, lens: [6], prob: true }, { key: '12', label: '12 Hours', len: 12, lens: [6], prob: false },
+  { key: '24', label: '24 Hours', len: 24, lens: [24, 6], prob: true }, { key: '48', label: '48 Hours', len: 48, lens: [48, 24, 6], prob: true },
+  { key: '72', label: '72 Hours', len: 72, lens: [72, 48, 24, 6], prob: true }, { key: 'run', label: 'Running Total', len: 0, lens: [72, 48, 24, 6], prob: false },
 ];
+const RUN_START = -1;          // windows of 6 h and longer start at forecast hour -1: the 13Z run's first 6-hour window is 12Z to 18Z
 const WIN_BY = Object.fromEntries(WINDOWS.map((w) => [w.key, w]));
 const pad2 = (n) => String(n).padStart(2, '0');
 function ordinal(n) {
@@ -59,52 +63,69 @@ function ordinal(n) {
   if (t >= 11 && t <= 13) return n + 'th';
   return n + (['th', 'st', 'nd', 'rd'][n % 10] || 'th');
 }
-/** stat = {t: 'pct', p} | {t: 'mean'} | {t: 'prob', k}   (k = index into the window's thresholds) */
-function statKey(s) { return s.t === 'pct' ? 'p' + pad2(s.p) : s.t === 'mean' ? 'mean' : 'x' + s.k; }
+/** stat = {t: 'pct', p} | {t: 'mean'} | {t: 'prob', thr}   (thr = inches; each window length has its own list of thresholds) */
+function statKey(s) { return s.t === 'pct' ? 'p' + pad2(s.p) : s.t === 'mean' ? 'mean' : 'x' + Math.round(s.thr * 10); }
 function parseStat(str) {
   if (!str) return null;
   if (str === 'mean') return { t: 'mean' };
   let m = /^p(\d+)$/.exec(str); if (m && PCTS.includes(+m[1])) return { t: 'pct', p: +m[1] };
-  m = /^x(\d)$/.exec(str); if (m) return { t: 'prob', k: +m[1] };
+  m = /^x(\d+)$/.exec(str); if (m && +m[1] > 0) return { t: 'prob', thr: +m[1] / 10 };
   return null;
 }
 
-/** Hours (valid time, forecast hours after the run) at which each dataset has a frame, as Sets. */
-function hourSets(man) {
-  const o = {};
-  for (const k of Object.keys(man.datasets)) o[k] = new Set(man.datasets[k].hours);
-  return o;
+/** What a run holds: for each dataset the set of forecast hours (window END hours) it has a frame for, and each window length's exceedance thresholds in inches. */
+function index(man) {
+  const sets = {};
+  for (const k of Object.keys(man.datasets)) sets[k] = new Set(man.datasets[k].hours);
+  const thr = {};
+  for (const L of Object.keys(man.windows)) thr[L] = man.windows[L].thr;
+  return { sets, thr };
 }
+/** Index of the threshold `thr` (inches) in window length L's list, or -1. */
+function thrIndex(ix, L, thr) { return (ix.thr[L] || []).findIndex((t) => Math.abs(t - thr) < 1e-6); }
 
 /**
- * What it takes to show `stat` over `win` ending at forecast hour v.  Returns null when it cannot be built, else
- *   { parts: [{ds, h}], native, exact }   native: one NBM field, as published.
- *   Otherwise the frames are added up: for the mean that is how NBM defines its own 24/48/72-hour totals (sums of 6-hour forecasts), but percentiles do not add exactly, see README.
- * 1 h and 6 h windows are published; 3 h is built from 1-hour frames; 12, 24, 48, 72 h and the running total from 6-hour frames.
+ * What it takes to show `stat` over window `win` ending at forecast hour v (the window is v-len .. v, or RUN_START .. v for the running total).
+ * Returns null when it cannot be built, else { parts: [{ds, h, L}], from, to, native, exact }.
+ *   native: the window is one NBM field, as published.  Otherwise the published windows that tile it are added, using the fewest pieces.
+ *   exact: a mean (NBM builds its own 24/48/72-hour totals by adding 6-hour forecasts).  Percentiles do not add exactly, see README.
+ * Chance-of-at-least fields are never added: they exist only for the windows NBM publishes.
  */
-function plan(sets, stat, win, v) {
-  const nm = statKey(stat), has = (ds, h) => !!(sets[ds] && sets[ds].has(h));
-  const ds1 = 'h1.' + nm, ds6 = stat.t === 'mean' ? 'm6.mean' : 'h6.' + nm, parts = [];
-  if (!Number.isInteger(v) || v < 1) return null;
+function plan(ix, stat, win, v) {
+  const spec = WIN_BY[win];
+  if (!spec || !Number.isInteger(v)) return null;
+  const from = win === 'run' ? RUN_START : v - spec.len, to = v;
+  if (to <= from) return null;
+  const has = (ds, h) => !!(ix.sets[ds] && ix.sets[ds].has(h));
+  const nameFor = (L) => {
+    if (stat.t === 'pct') return 'w' + L + '.p' + pad2(stat.p);
+    if (stat.t === 'mean') return 'w' + L + '.mean';
+    const k = thrIndex(ix, L, stat.thr);
+    return k < 0 ? null : 'w' + L + '.x' + k;
+  };
   if (stat.t === 'prob') {
-    if (win === '1') parts.push({ ds: ds1, h: v });
-    else if (win === '6') parts.push({ ds: ds6, h: v });
-    else return null;
-  } else if (win === '1') parts.push({ ds: ds1, h: v });
-  else if (win === '3') { if (v < 3) return null; for (let k = 2; k >= 0; k--) parts.push({ ds: ds1, h: v - k }); }
-  else if (win === '6') parts.push({ ds: ds6, h: v });
-  else if (win === 'run') { if (v % 6) return null; for (let h = 6; h <= v; h += 6) parts.push({ ds: ds6, h }); }
-  else {
-    const len = WIN_BY[win] && WIN_BY[win].len;
-    if (!len || v % 6 || v < len) return null;
-    for (let h = v - len + 6; h <= v; h += 6) parts.push({ ds: ds6, h });
+    if (!spec.prob) return null;
+    const ds = nameFor(spec.len);
+    return ds && has(ds, v) ? { parts: [{ ds, h: v, L: spec.len }], from, to, native: true, exact: false } : null;
   }
-  if (!parts.length || !parts.every((p) => has(p.ds, p.h))) return null;
-  return { parts, native: parts.length === 1 && (win === '1' || win === '6'), exact: stat.t === 'mean' };
+  // fewest pieces: best[t] = the shortest list of published windows that tiles from..t
+  const best = new Map([[from, []]]);
+  for (let t = from + 1; t <= to; t++) {
+    let pick = null;
+    for (const L of spec.lens) {
+      const ds = nameFor(L), prev = best.get(t - L);
+      if (!prev || !has(ds, t)) continue;
+      if (!pick || prev.length + 1 < pick.length) pick = prev.concat([{ ds, h: t, L }]);
+    }
+    if (pick) best.set(t, pick);
+  }
+  const parts = best.get(to);
+  if (!parts || !parts.length) return null;
+  return { parts, from, to, native: parts.length === 1, exact: stat.t === 'mean' };
 }
-function validHours(sets, stat, win, maxHour = 264) {
+function validHours(ix, stat, win, maxHour = 140) {
   const out = [];
-  for (let v = 1; v <= maxHour; v++) if (plan(sets, stat, win, v)) out.push(v);
+  for (let v = 1; v <= maxHour; v++) if (plan(ix, stat, win, v)) out.push(v);
   return out;
 }
 /** Nearest of `list` to h (the earlier one on a tie), or null. */
@@ -114,12 +135,10 @@ function nearest(list, h) {
   return best;
 }
 
-function statLabel(stat, man, win) {
+function statLabel(stat) {
   if (stat.t === 'mean') return 'Mean';
   if (stat.t === 'pct') return ordinal(stat.p) + ' Percentile';
-  const w = man && man.windows[win === '6' ? 'h6' : 'h1'];
-  const thr = w ? w.thr[stat.k] : null;
-  return 'Chance Of At Least ' + (thr == null ? '?' : fmtIn(thr) + ' In');
+  return 'Chance Of At Least ' + fmtIn(stat.thr) + ' In';
 }
 const fmtIn = (x) => (Math.abs(x - Math.round(x)) < 1e-9 ? String(Math.round(x)) : x.toFixed(1));
 
@@ -143,6 +162,6 @@ function latLon(G, i, j) {
   return { lat: (2 * Math.atan(Math.pow(G.R * G.F / rho, 1 / G.n)) - Math.PI / 2) * 180 / Math.PI, lon: (G.lov + th / G.n) * 180 / Math.PI };
 }
 
-return { SNOW_BREAKS, SNOW_RAMP, PROB_RAMP, PROB_BREAKS, CIN_MAX, PCTS, WINDOWS, WIN_BY, ordinal, statKey, parseStat, statLabel, fmtIn, hourSets, plan, validHours, nearest,
+return { SNOW_BREAKS, SNOW_RAMP, PROB_RAMP, PROB_BREAKS, CIN_MAX, PCTS, WINDOWS, WIN_BY, ordinal, statKey, parseStat, statLabel, fmtIn, index, thrIndex, RUN_START, plan, validHours, nearest,
   makeLut, legendClasses, classColors, lerpList, makeGrid, cellOf, latLon };
 });

@@ -17,7 +17,7 @@ if (!window.BM) {          // basemap.js missing (stale cache): the snowfall mus
 }
 
 const S = {
-  man: null, sets: null, G: null, stat: { t: 'pct', p: 50 }, win: '6', v: 24, valid: [], opacity: 0.85, smooth: false, theme: 'light',
+  man: null, ix: null, G: null, stat: { t: 'pct', p: 50 }, win: '24', v: 24, valid: [], opacity: 0.85, smooth: false, theme: 'light',
   states: true, counties: false, labels: true, shore: true, scale: true, playing: false, cur: null, seq: 0, point: null, T0: null,
 };
 const LUTS = { snow: C.makeLut('snow'), prob: C.makeLut('prob') };
@@ -78,7 +78,7 @@ async function compose(plan, whole = true) {
 const WIN = C.WIN_BY;
 const winLabel = (w) => WIN[w].label.replace(/s$/, '').replace(' Hour', '-Hour');          // "24-Hour", "Running Total"
 function winWord(w) { return w === 'run' ? 'Running Total' : winLabel(w); }
-function productTitle() { return `${winWord(S.win)} Snowfall: ${C.statLabel(S.stat, S.man, S.win)}`; }
+function productTitle() { return `${winWord(S.win)} Snowfall: ${C.statLabel(S.stat)}`; }
 function kindOf() { return S.stat.t === 'prob' ? 'prob' : 'snow'; }
 const tzFmt = (opts) => new Intl.DateTimeFormat(undefined, opts);
 const fmtDay = tzFmt({ weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', timeZoneName: 'short' });
@@ -86,25 +86,32 @@ const fmtShort = tzFmt({ weekday: 'short', hour: 'numeric' });
 const at = (h) => new Date(S.T0.getTime() + h * 3600e3);
 const z = (d) => String(d.getUTCHours()).padStart(2, '0') + 'Z';
 function windowSpan(v) {
-  const len = S.win === 'run' ? v : WIN[S.win].len;
+  const len = S.win === 'run' ? v - C.RUN_START : WIN[S.win].len;
   return { from: v - len, to: v, len };
 }
+/** "4 × 6-hour", "1 × 24-hour + 4 × 6-hour": the published windows a built window adds up. */
+function pieces(plan) {
+  const c = {};
+  for (const p of plan.parts) c[p.L] = (c[p.L] || 0) + 1;
+  return Object.keys(c).map(Number).sort((a, b) => b - a).map((L) => `${c[L]} × ${L}-hour`).join(' + ');
+}
+const NOTE_LOW = 'Percentiles do not add up exactly: low and middle ones read too low.';
 function derivation(plan) {
   if (!plan || plan.native) return null;
-  const n = plan.parts.length, src = plan.parts[0].ds.startsWith('h1.') ? '1-hour' : '6-hour';
-  if (S.stat.t === 'mean') return { badge: false, short: `Sum of ${n} NBM ${src} means`, long: `Built by adding NBM's ${n} ${src} mean frames. NBM builds its own 24, 48 and 72-hour totals the same way, from 6-hour forecasts.` };
-  return { badge: true, short: `Estimate: sum of ${n} NBM ${src} ${C.statLabel(S.stat).toLowerCase()}s`,
-    long: `Estimate: the sum of ${n} NBM ${src} ${C.statLabel(S.stat).toLowerCase()} fields. Percentiles do not add up exactly: NBM publishes no ${WIN[S.win] ? WIN[S.win].label.toLowerCase() : 'running total'} percentile, and this sum overstates the spread (see Help).` };
+  const what = pieces(plan), lab = C.statLabel(S.stat).toLowerCase(), wl = S.win === 'run' ? 'running-total' : WIN[S.win].label.toLowerCase().replace(/s$/, '').replace(' hour', '-hour');
+  if (S.stat.t === 'mean') return { badge: false, short: `Sum of NBM means: ${what}`, long: `Built by adding NBM's mean fields (${what}). NBM builds its own 24, 48 and 72-hour totals the same way, from 6-hour forecasts.` };
+  return { badge: true, short: `Estimate: sum of NBM ${lab}s (${what})`,
+    long: `Estimate: the sum of NBM's ${lab} fields (${what}). NBM publishes no ${wl} percentile ending at this hour, and percentiles do not add up exactly (the table shows by how much).` };
 }
 
 // ================================================================================== legend
 function legend(plan, vmax) {
   const kind = kindOf(), cls = C.legendClasses(kind), unit = kind === 'snow' ? 'Inches' : 'Percent', d = derivation(plan);
-  const lab = (c) => (kind === 'snow' ? String(c.lo) : c.lo + '%');
+  const lab = (c) => String(c.lo);
   const bar = cls.map((c, k) => `<div class="cell"><i style="background:${c.color}"></i><span>${lab(c)}${k === cls.length - 1 ? '+' : ''}</span></div>`).join('');
   const mx = vmax == null ? '' : kind === 'snow' ? (vmax < 10 ? ' · none at 0.1 in or more in the domain' : ` · highest in the domain: ${(vmax / 100).toFixed(1)} in`) : (vmax < 5 ? ' · under 5% everywhere' : ` · highest in the domain: ${vmax}%`);
   $('#legend').innerHTML = `<div class="lt">${productTitle()}</div><div class="ls">${unit}${mx}</div><div class="bar">${bar}</div>` +
-    (d ? `<div class="${d.badge ? 'badge' : 'note'}">${d.short}${d.badge ? '. Low percentiles read too low, high ones too high.' : ''}</div>` : '');
+    (d ? `<div class="${d.badge ? 'badge' : 'note'}">${d.short}${d.badge ? '. ' + NOTE_LOW : ''}</div>` : '');
 }
 
 // ================================================================================== map layer
@@ -172,20 +179,26 @@ function render() {
 }
 
 // ================================================================================== selection and loading
-const maxHour = () => Math.max(...Object.values(S.man.datasets).map((e) => e.hours[e.hours.length - 1]));
+const maxHour = () => 140;
 function toast(msg, ms = 4200) {
   const t = $('#toast'); t.textContent = msg; t.style.display = 'block';
   clearTimeout(toast.t); toast.t = setTimeout(() => { t.style.display = 'none'; }, ms);
 }
-/** Make (stat, win, v) a combination that exists, with the least surprise: ask for a different statistic only when the window cannot have this one. */
+/** Make (stat, win, v) a combination that exists, with the least surprise: change the statistic only when this window has no such field. */
 function settle(stat, win, v) {
-  let list = C.validHours(S.sets, stat, win, maxHour());
-  if (!list.length && stat.t === 'prob') { stat = { t: 'mean' }; toast(`NBM publishes the chance of snowfall only for 1-hour and 6-hour windows. Showing the mean for ${winWord(win).toLowerCase()}.`); list = C.validHours(S.sets, stat, win, maxHour()); }
-  else if (!list.length) {
-    const was = C.statLabel(stat, S.man, win).toLowerCase();
-    stat = { t: 'mean' }; list = C.validHours(S.sets, stat, win, maxHour());
-    toast(`NBM publishes snowfall percentiles only to hour 54, so there is no ${winWord(win).toLowerCase()} ${was}. Showing the mean.`);
+  const spec = WIN[win];
+  if (stat.t === 'prob') {
+    const list = S.ix.thr[spec.len] || [];
+    if (!spec.prob || !list.length) {
+      toast(`NBM publishes the chance of snowfall only for 1, 6, 24, 48 and 72 hour windows. Showing the mean for ${winWord(win).toLowerCase()}.`);
+      stat = { t: 'mean' };
+    } else if (C.thrIndex(S.ix, spec.len, stat.thr) < 0) {
+      const near = list.reduce((a, b) => (Math.abs(b - stat.thr) < Math.abs(a - stat.thr) ? b : a));
+      toast(`NBM has no ${C.fmtIn(stat.thr)} in chance for ${winWord(win).toLowerCase()} windows. Showing ${C.fmtIn(near)} in.`);
+      stat = { t: 'prob', thr: near };
+    }
   }
+  const list = C.validHours(S.ix, stat, win, maxHour());
   return { stat, win, v: C.nearest(list, v), list };
 }
 async function select(stat, win, v, opts = {}) {
@@ -195,7 +208,7 @@ async function select(stat, win, v, opts = {}) {
   await show(opts);
 }
 async function show(opts = {}) {
-  const seq = ++S.seq, plan = C.plan(S.sets, S.stat, S.win, S.v);
+  const seq = ++S.seq, plan = C.plan(S.ix, S.stat, S.win, S.v);
   if (!plan) return;
   $('#loading').style.display = 'block';
   try {
@@ -216,23 +229,24 @@ async function show(opts = {}) {
 function preload(plan) {
   const i = S.valid.indexOf(S.v), nx = S.valid[i + 1];
   if (nx == null) return;
-  const p2 = C.plan(S.sets, S.stat, S.win, nx);
+  const p2 = C.plan(S.ix, S.stat, S.win, nx);
   if (p2) p2.parts.forEach((p) => Store.frame(p.ds, p.h).catch(() => {}));
 }
 function timeLabel() {
   const v = S.v, sp = windowSpan(v), end = at(v), start = at(sp.from);
   $('#tlHour').textContent = `Hour ${v} · ${fmtDay.format(end)}`;
-  $('#tlValid').textContent = S.win === 'run' ? `Total since the run began, ${fmtShort.format(start)} (${z(start)}) to ${fmtShort.format(end)} (${z(end)})` : `${sp.len}-hour window ${fmtShort.format(start)} (${z(start)}) to ${fmtShort.format(end)} (${z(end)})`;
+  $('#tlValid').textContent = S.win === 'run' ? `Total from ${fmtShort.format(start)} (${z(start)}), the first window's start, to ${fmtShort.format(end)} (${z(end)})` : `${sp.len}-hour window ${fmtShort.format(start)} (${z(start)}) to ${fmtShort.format(end)} (${z(end)})`;
   const sl = $('#slider'); sl.max = Math.max(0, S.valid.length - 1); sl.value = Math.max(0, S.valid.indexOf(S.v));
 }
 
 // ================================================================================== controls
 function buildStatMenu() {
-  const sel = $('#selStat'), thr = S.man.windows[S.win === '6' ? 'h6' : 'h1'].thr, prob = S.win === '1' || S.win === '6';
+  const sel = $('#selStat'), spec = WIN[S.win], thr = spec.prob ? (S.ix.thr[spec.len] || []) : [];
   let h = `<optgroup label="Mean"><option value="mean">Mean (expected snowfall)</option></optgroup><optgroup label="Percentile">`;
   for (const p of C.PCTS) h += `<option value="p${String(p).padStart(2, '0')}">${C.ordinal(p)} percentile</option>`;
-  h += `</optgroup><optgroup label="Chance of at least${prob ? '' : ' (1 and 6 hour windows only)'}">`;
-  thr.forEach((t, k) => { h += `<option value="x${k}"${prob ? '' : ' disabled'}>${C.fmtIn(t)} in or more</option>`; });
+  h += `</optgroup><optgroup label="Chance of at least${spec.prob ? '' : ' (1, 6, 24, 48, 72 hour windows only)'}">`;
+  if (!spec.prob) h += '<option disabled>Not published for this window</option>';
+  thr.forEach((t) => { h += `<option value="${C.statKey({ t: 'prob', thr: t })}">Chance of at least ${C.fmtIn(t)} in</option>`; });
   sel.innerHTML = h + '</optgroup>';
 }
 function syncControls() {
@@ -334,7 +348,7 @@ function refreshTip() {
   const idx = cellAt(hoverLL.lat, hoverLL.lng);
   if (idx < 0) { tip.style.display = 'none'; return; }
   const v = S.cur.vals[idx];
-  tip.innerHTML = `<b>${fmtVal(v, S.cur.kind)}</b><small>${C.statLabel(S.stat, S.man, S.win)} · ${winWord(S.win)}${S.cur.plan.native ? '' : ' (estimate)'}</small>`;
+  tip.innerHTML = `<b>${fmtVal(v, S.cur.kind)}</b><small>${C.statLabel(S.stat)} · ${winWord(S.win)}${S.cur.plan.native ? '' : ' (estimate)'}</small>`;
   tip.style.display = 'block';
   const w = $('#mapwrap').getBoundingClientRect(), m = $('#map').getBoundingClientRect(), x = hoverPt.x + (m.left - w.left) + 14, y = hoverPt.y + (m.top - w.top) + 14;
   const tw = tip.offsetWidth, th = tip.offsetHeight;
@@ -347,7 +361,7 @@ async function drawPoint() {
   $('#pointTitle').textContent = `${winWord(win)} Snowfall At ${p.lat.toFixed(2)}°N, ${Math.abs(p.lng).toFixed(2)}°W`;
   body.innerHTML = '<span class="sub">Loading the distribution&hellip;</span>';
   const read = async (stat) => {
-    const pl = C.plan(S.sets, stat, win, v); if (!pl) return null;
+    const pl = C.plan(S.ix, stat, win, v); if (!pl) return null;
     const fr = await Promise.all(pl.parts.map((q) => Store.frame(q.ds, q.h, false)));
     let s = 0; for (const f of fr) s += f[p.idx];
     return { v: s, native: pl.native };
@@ -355,18 +369,17 @@ async function drawPoint() {
   try {
     const pcts = await Promise.all(C.PCTS.map((q) => read({ t: 'pct', p: q })));
     const mean = await read({ t: 'mean' });
-    const prob = (win === '1' || win === '6') ? await Promise.all(S.man.windows[win === '6' ? 'h6' : 'h1'].thr.map((_, k) => read({ t: 'prob', k }))) : null;
+    const thrs = WIN[win].prob ? (S.ix.thr[WIN[win].len] || []) : [], prob = thrs.length ? await Promise.all(thrs.map((t) => read({ t: 'prob', thr: t }))) : null;
     if (S.point !== p || S.v !== v || S.win !== win) return;
     const hasP = pcts.every(Boolean), est = hasP && !pcts[0].native;
     let html = '';
     if (hasP) html += distSvg(pcts.map((x) => x.v / 100), mean ? mean.v / 100 : null, S.stat.t === 'pct' ? C.PCTS.indexOf(S.stat.p) : -1);
-    else html += '<div class="sub">NBM publishes snowfall percentiles only to hour 54, so only the mean is available here.</div>';
+    else html += '<div class="sub">No percentile field covers this window at this hour, so only the mean is shown.</div>';
     html += `<div class="pr">${mean ? `<span><b>Mean:</b> ${(mean.v / 100).toFixed(1)} in</span>` : ''}${hasP ? `<span><b>Median:</b> ${(pcts[C.PCTS.indexOf(50)].v / 100).toFixed(1)} in</span><span><b>90th:</b> ${(pcts[C.PCTS.indexOf(90)].v / 100).toFixed(1)} in</span><span><b>10th:</b> ${(pcts[C.PCTS.indexOf(10)].v / 100).toFixed(1)} in</span>` : ''}</div>`;
     if (prob && prob.every(Boolean)) {
-      const thr = S.man.windows[win === '6' ? 'h6' : 'h1'].thr;
-      html += `<div class="pr">${thr.map((t, k) => `<span>≥${C.fmtIn(t)} in: <b>${prob[k].v}%</b></span>`).join('')}</div>`;
+      html += `<div class="pr">${thrs.map((t, k) => `<span>≥${C.fmtIn(t)} in: <b>${prob[k].v}%</b></span>`).join('')}</div>`;
     }
-    if (est) html += '<div class="badge">Estimate: built by adding NBM percentiles from shorter windows, so low percentiles read too low and high ones too high. The mean is the most reliable number here.</div>';
+    if (est) html += `<div class="badge">Estimate: built by adding NBM percentiles from shorter windows. ${NOTE_LOW} The mean is the most reliable number here.</div>`;
     html += `<div class="sub" style="margin-top:4px">${fmtDay.format(at(v))} · ${windowSpan(v).len}-hour ${S.win === 'run' ? 'running total' : 'window'}</div>`;
     body.innerHTML = html;
   } catch (e) { console.error(e); if (seq === S.seq || true) body.innerHTML = '<span class="sub">Could not read the distribution here.</span>'; }
@@ -394,19 +407,22 @@ function aboutHtml() {
   if (!S.man) return '';
   const st = S.stat, w = S.win, plan = S.cur && S.cur.plan, d = derivation(plan), run = at(0);
   let h = `<p><b>${productTitle()}</b>, NBM run ${z(run)} ${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(run)}.</p>`;
-  if (st.t === 'mean') h += '<p>The <b>mean</b> is the probability-weighted average snowfall: the single best number if you could only have one, and the only statistic NBM publishes beyond hour 54.</p>';
+  if (st.t === 'mean') h += '<p>The <b>mean</b> is the probability-weighted average snowfall: the single best number if you could only have one, and the one statistic published for every window.</p>';
   else if (st.t === 'pct') h += `<p>The <b>${C.ordinal(st.p)} percentile</b> is the snowfall that NBM expects to be exceeded ${100 - st.p}% of the time. ${st.p < 50 ? 'Low percentiles are the "it could turn out less" cases.' : st.p > 50 ? 'High percentiles are the "it could turn out more" cases, the ones to plan a worst reasonable case around.' : 'The median is the middle outcome: half the blend\'s outcomes are above it, half below.'}</p>`;
   else h += '<p>The <b>chance of at least</b> map is NBM\'s own probability that the window\'s snowfall reaches the amount, as published.</p>';
-  if (d) h += `<div class="${d.badge ? 'warn' : ''}"><p>${d.long}</p>${d.badge ? `<p>What the sum gets wrong: NBM's 6-hour percentiles were compared with the sum of six NBM 1-hour percentiles for the same windows (one run, Northeast domain, median ratio):</p>
-<table><tr><th>Percentile</th><th>10th</th><th>25th</th><th>50th</th><th>75th</th><th>90th</th><th>95th</th><th>99th</th></tr><tr><td>Sum ÷ NBM, median</td><td>0.00</td><td>0.00</td><td>0.20</td><td>0.72</td><td>1.02</td><td>1.21</td><td>1.49</td></tr></table>
-<p>A ratio under 1 means the sum is too low. Treat derived percentiles as a rough guide to the spread, and trust the mean and the published 1-hour and 6-hour windows more.</p>` : ''}</div>`;
+  if (d) h += `<div class="${d.badge ? 'warn' : ''}"><p>${d.long}</p>${d.badge ? `<p>Two checks of the sum against NBM's own field for the same window (one run each, Northeast domain, median of sum ÷ NBM over cells where NBM has at least 0.1 in). A ratio under 1 means the sum is too low:</p>
+<table><tr><th>Percentile</th><th>10th</th><th>25th</th><th>50th</th><th>75th</th><th>90th</th><th>99th</th></tr>
+<tr><td>Six 1-hour into 6-hour</td><td>0.00</td><td>0.00</td><td>0.20</td><td>0.72</td><td>1.02</td><td>1.49</td></tr>
+<tr><td>Four 6-hour into 24-hour</td><td>0.24</td><td>0.43</td><td>0.39</td><td>0.83</td><td>1.00</td><td>1.11</td></tr></table>
+<p>Treat these maps as a rough guide to the spread, and trust the mean and the published windows more.</p>` : ''}</div>`;
   else if (plan) h += `<p>This is a published NBM field, drawn cell for cell.</p>`;
-  h += `<h4>Data</h4><p>${SOURCE}. Percentiles are published for 1-hour windows to hour 48 and 6-hour windows to hour 54; the 6-hour mean runs to hour ${Math.max(...S.man.windows.m6.hours.filter((x) => S.sets['m6.mean'].has(x)))}. Built ${new Date(S.man.generated).toLocaleString()}.</p>`;
+  const mx = (ds) => Math.max(...(S.ix.sets[ds] || [0]));
+  h += `<h4>Data</h4><p>${SOURCE}. Run ${z(at(0))}. Published here: 1-hour windows to hour ${mx('w1.p50')}, 6-hour to ${mx('w6.p50')}, 24, 48 and 72-hour percentiles to ${mx('w72.p50')} (means to ${mx('w72.mean')}). Windows of 6 hours and longer begin one hour before the run time. Built ${new Date(S.man.generated).toLocaleString()}.</p>`;
   return h;
 }
 function helpHtml() {
   return `<p><b>What this is.</b> The National Blend of Models (NBM) snowfall forecast, shown the way NBM publishes it: not one number per grid cell, but a range of outcomes (15 percentiles from 1st to 99th, the mean, and the chance of reaching set amounts).</p>
-<h4>Windows</h4><ul><li><b>1 Hour</b> and <b>6 Hours</b> are published fields (percentiles to hours 48 and 54).</li><li><b>3 Hours</b> adds three 1-hour fields. <b>12, 24, 48 Hours</b> and <b>Running Total</b> add 6-hour fields. <b>72 Hours</b> exists only for the mean.</li><li>Added percentiles are estimates: percentiles do not add exactly, and the lower ones come out too low. Added means are fine.</li></ul>
+<h4>Windows</h4><ul><li><b>1, 6, 24, 48 and 72 Hours</b> are published NBM fields (percentiles, mean and chance of at least). Where NBM has no such window ending at an hour, the page adds up published ones and says so.</li><li><b>3 Hours</b> adds three 1-hour fields. <b>12 Hours</b> adds two 6-hour fields. <b>Running Total</b> starts at the first window (one hour before the run time) and is a published field at hours 5, 23, 47 and 71.</li><li>Added percentiles are estimates and read too low in the low and middle percentiles; added means are fine. Chance-of-at-least maps are never added.</li></ul>
 <h4>Using the map</h4><ul><li>Click the map for the distribution of outcomes at that point.</li><li>Left and right arrow keys step the hour, space plays. The slider only lands on hours where the window exists.</li><li>PNG saves the view with title, legend and credit.</li></ul>
 <h4>Colors</h4><p>Snowfall uses the NWS Boston/Taunton total snowfall legend (the same as the RRFS+HRRR Winter Weather Blender Tool). Chance maps use the blue-purple ramp, drawn from 5%.</p>
 <p class="fine">${SOURCE}. ${CREDIT}.</p>`;
@@ -432,7 +448,7 @@ async function exportPng() {
   ctx.fillStyle = ink; ctx.font = `700 17px ${fam}`; ctx.fillText(title, bx + 12, by + 23);
   ctx.fillStyle = mute; ctx.font = `13px ${fam}`; ctx.fillText(sub, bx + 12, by + 43);
   const d = derivation(S.cur.plan);
-  if (d && d.badge) { ctx.fillStyle = dark ? '#f0c96a' : '#8a5a00'; ctx.font = `600 12px ${fam}`; ctx.fillText(d.short + '. Low percentiles read too low, high ones too high.', bx + 12, by + 62); }
+  if (d && d.badge) { ctx.fillStyle = dark ? '#f0c96a' : '#8a5a00'; ctx.font = `600 12px ${fam}`; ctx.fillText(d.short + '. ' + NOTE_LOW, bx + 12, by + 62); }
   // legend
   const kind = S.cur.kind, cls = C.legendClasses(kind), cw = 36, lh = 12, lx = 10, ly = H - 62, lw = cls.length * cw + 20;
   ctx.fillStyle = panel; ctx.beginPath(); ctx.roundRect(lx, ly - 30, lw, 62, 8); ctx.fill();
@@ -504,9 +520,9 @@ async function boot() {
     man = await r.json();
   } catch (e) { console.error(e); $('#nodata').style.display = 'flex'; $('#runinfo').textContent = 'No data'; return; }
   if (typeof DecompressionStream === 'undefined') { $('#nodata').style.display = 'flex'; $('#nodata').textContent = 'This browser is too old to read the data files. Use a current Chrome, Edge, Safari or Firefox.'; return; }
-  S.man = man; S.sets = C.hourSets(man); S.G = C.makeGrid(man.grid); S.T0 = new Date(man.run.cycle);
-  const mh = Math.max(...man.run.mean_hours || [0]);
-  $('#runinfo').textContent = `NBM ${z(S.T0)} ${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(S.T0)} run · percentiles to hour 54 · mean to hour ${mh} · built ${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(man.generated))}`;
+  S.man = man; S.ix = C.index(man); S.G = C.makeGrid(man.grid); S.T0 = new Date(man.run.cycle);
+  const lastH = Math.max(...man.run.hours);
+  $('#runinfo').textContent = `NBM ${z(S.T0)} ${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(S.T0)} run · to hour ${lastH} · built ${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(man.generated))}`;
   const stat = C.parseStat(h.s) || S.stat, win = C.WIN_BY[h.w] ? h.w : S.win, v = h.h ? +h.h : 24;
   await select(stat, win, v);
 }
