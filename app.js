@@ -78,7 +78,7 @@ async function compose(plan, whole = true) {
 const WIN = C.WIN_BY;
 const winLabel = (w) => WIN[w].label.replace(/s$/, '').replace(' Hour', '-Hour');          // "24-Hour", "Running Total"
 function winWord(w) { return w === 'run' ? 'Running Total' : winLabel(w); }
-function productTitle() { return `${winWord(S.win)} Snowfall: ${C.statLabel(S.stat)}`; }
+function productTitle() { return `${S.win === 'run' ? `Running Total Snowfall (${windowSpan(S.v).len} Hours)` : `${winWord(S.win)} Snowfall`}: ${C.statLabel(S.stat)}`; }
 function kindOf() { return S.stat.t === 'prob' ? 'prob' : 'snow'; }
 const tzFmt = (opts) => new Intl.DateTimeFormat(undefined, opts);
 const fmtDay = tzFmt({ weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', timeZoneName: 'short' });
@@ -232,7 +232,8 @@ function preload(plan) {
 function timeLabel() {
   const v = S.v, sp = windowSpan(v), end = at(v), start = at(sp.from);
   $('#tlHour').textContent = `Hour ${v} · ${fmtDay.format(end)}`;
-  $('#tlValid').textContent = S.win === 'run' ? `Total from ${fmtShort.format(start)} (${z(start)}), the first window's start, to ${fmtShort.format(end)} (${z(end)})` : `${sp.len}-hour window ${fmtShort.format(start)} (${z(start)}) to ${fmtShort.format(end)} (${z(end)})`;
+  const when = `${fmtShort.format(start)} (${z(start)}) to ${fmtShort.format(end)} (${z(end)})`;
+  $('#tlValid').innerHTML = S.win === 'run' ? `<b>${sp.len}-hour running total</b>, from the start of the first window: ${when}` : `<b>${sp.len}-hour accumulation</b>: ${when}`;
   const sl = $('#slider'); sl.max = Math.max(0, S.valid.length - 1); sl.value = Math.max(0, S.valid.indexOf(S.v));
 }
 
