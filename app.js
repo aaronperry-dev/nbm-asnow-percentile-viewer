@@ -77,8 +77,9 @@ async function compose(plan, whole = true) {
 // ================================================================================== wording
 const WIN = C.WIN_BY;
 const winLabel = (w) => WIN[w].label.replace(/s$/, '').replace(' Hour', '-Hour');          // "24-Hour", "Running Total"
-function winWord(w) { return w === 'run' ? 'Running Total' : winLabel(w); }
-function productTitle() { return `${S.win === 'run' ? `Running Total Snowfall (${windowSpan(S.v).len} Hours)` : `${winWord(S.win)} Snowfall`}: ${C.statLabel(S.stat)}`; }
+/** "24-Hour" or "72-Hour Running Total": the accumulation period at the current time step. */
+const period = () => (S.win === 'run' ? `${windowSpan(S.v).len}-Hour Running Total` : winLabel(S.win));
+function productTitle() { return `${period()} Snowfall: ${C.statLabel(S.stat)}`; }
 function kindOf() { return S.stat.t === 'prob' ? 'prob' : 'snow'; }
 const tzFmt = (opts) => new Intl.DateTimeFormat(undefined, opts);
 const fmtDay = tzFmt({ weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', timeZoneName: 'short' });
@@ -106,7 +107,7 @@ function legend(plan, vmax) {
   const kind = kindOf(), cls = C.legendClasses(kind), unit = kind === 'snow' ? 'Inches' : 'Percent', d = derivation(plan);
   const lab = (c) => String(c.lo);
   const bar = cls.map((c, k) => `<div class="cell"><i style="background:${c.color}"></i><span>${lab(c)}${k === cls.length - 1 ? '+' : ''}</span></div>`).join('');
-  const mx = vmax == null ? '' : kind === 'snow' ? (vmax < 10 ? ' · none at 0.1 in or more in the domain' : ` · highest in the domain: ${(vmax / 100).toFixed(1)} in`) : (vmax < 5 ? ' · under 5% everywhere' : ` · highest in the domain: ${vmax}%`);
+  const mx = vmax == null ? '' : kind === 'snow' ? (vmax < 10 ? ' · None At 0.1 In Or More' : ` · Domain Max: ${(vmax / 100).toFixed(1)} In`) : (vmax < 5 ? ' · Under 5% Everywhere' : ` · Domain Max: ${vmax}%`);
   $('#legend').innerHTML = `<div class="lt">${productTitle()}</div><div class="ls">${unit}${mx}</div><div class="bar">${bar}</div>` +
     (d ? `<div class="note">${d.short}</div>` : '');
 }
@@ -187,11 +188,11 @@ function settle(stat, win, v) {
   if (stat.t === 'prob') {
     const list = S.ix.thr[spec.len] || [];
     if (!spec.prob || !list.length) {
-      toast(`NBM publishes the chance of snowfall only for 1, 6, 24, 48 and 72 hour windows. Showing the mean for ${winWord(win).toLowerCase()}.`);
+      toast('NBM publishes chance maps only for 1, 6, 24, 48 and 72 hour windows. Showing the mean.');
       stat = { t: 'mean' };
     } else if (C.thrIndex(S.ix, spec.len, stat.thr) < 0) {
       const near = list.reduce((a, b) => (Math.abs(b - stat.thr) < Math.abs(a - stat.thr) ? b : a));
-      toast(`NBM has no ${C.fmtIn(stat.thr)} in chance for ${winWord(win).toLowerCase()} windows. Showing ${C.fmtIn(near)} in.`);
+      toast(`No ${C.fmtIn(stat.thr)} in chance for ${win === 'run' ? 'this' : winLabel(win).toLowerCase()} window. Showing ${C.fmtIn(near)} in.`);
       stat = { t: 'prob', thr: near };
     }
   }
@@ -231,9 +232,8 @@ function preload(plan) {
 }
 function timeLabel() {
   const v = S.v, sp = windowSpan(v), end = at(v), start = at(sp.from);
-  $('#tlHour').textContent = `Hour ${v} · ${fmtDay.format(end)}`;
-  const when = `${fmtShort.format(start)} (${z(start)}) to ${fmtShort.format(end)} (${z(end)})`;
-  $('#tlValid').innerHTML = S.win === 'run' ? `<b>${sp.len}-hour running total</b>, from the start of the first window: ${when}` : `<b>${sp.len}-hour accumulation</b>: ${when}`;
+  $('#tlHour').textContent = `Hour ${v} · Ends ${fmtDay.format(end)}`;
+  $('#tlValid').innerHTML = `<b>${sp.len}-hour ${S.win === 'run' ? 'running total' : 'accumulation'}</b> from ${fmtShort.format(start)} (${z(start)})`;
   const sl = $('#slider'); sl.max = Math.max(0, S.valid.length - 1); sl.value = Math.max(0, S.valid.indexOf(S.v));
 }
 
@@ -242,8 +242,8 @@ function buildStatMenu() {
   const sel = $('#selStat'), spec = WIN[S.win], thr = spec.prob ? (S.ix.thr[spec.len] || []) : [];
   let h = `<optgroup label="Mean"><option value="mean">Mean (expected snowfall)</option></optgroup><optgroup label="Percentile">`;
   for (const p of C.PCTS) h += `<option value="p${String(p).padStart(2, '0')}">${C.ordinal(p)} percentile</option>`;
-  h += `</optgroup><optgroup label="Chance of at least${spec.prob ? '' : ' (1, 6, 24, 48, 72 hour windows only)'}">`;
-  if (!spec.prob) h += '<option disabled>Not published for this window</option>';
+  h += `</optgroup><optgroup label="Chance of at least">`;
+  if (!spec.prob) h += '<option disabled>Only for 1, 6, 24, 48, 72 hour</option>';
   thr.forEach((t) => { h += `<option value="${C.statKey({ t: 'prob', thr: t })}">Chance of at least ${C.fmtIn(t)} in</option>`; });
   sel.innerHTML = h + '</optgroup>';
 }
@@ -346,7 +346,7 @@ function refreshTip() {
   const idx = cellAt(hoverLL.lat, hoverLL.lng);
   if (idx < 0) { tip.style.display = 'none'; return; }
   const v = S.cur.vals[idx];
-  tip.innerHTML = `<b>${fmtVal(v, S.cur.kind)}</b><small>${C.statLabel(S.stat)} · ${winWord(S.win)}</small>`;
+  tip.innerHTML = `<b>${fmtVal(v, S.cur.kind)}</b><small>${C.statLabel(S.stat)} · ${period()}</small>`;
   tip.style.display = 'block';
   const w = $('#mapwrap').getBoundingClientRect(), m = $('#map').getBoundingClientRect(), x = hoverPt.x + (m.left - w.left) + 14, y = hoverPt.y + (m.top - w.top) + 14;
   const tw = tip.offsetWidth, th = tip.offsetHeight;
@@ -356,7 +356,7 @@ async function drawPoint() {
   const p = S.point; if (!p) return;
   const panel = $('#point'), body = $('#pointBody'), seq = S.seq, v = S.v, win = S.win;
   panel.hidden = false;
-  $('#pointTitle').textContent = `${winWord(win)} Snowfall At ${p.lat.toFixed(2)}°N, ${Math.abs(p.lng).toFixed(2)}°W`;
+  $('#pointTitle').textContent = `${period()} · ${p.lat.toFixed(2)}°N, ${Math.abs(p.lng).toFixed(2)}°W`;
   body.innerHTML = '<span class="sub">Loading the distribution&hellip;</span>';
   const read = async (stat) => {
     const pl = C.plan(S.ix, stat, win, v); if (!pl) return null;
@@ -377,7 +377,7 @@ async function drawPoint() {
     if (prob && prob.every(Boolean)) {
       html += `<div class="pr">${thrs.map((t, k) => `<span>≥${C.fmtIn(t)} in: <b>${prob[k].v}%</b></span>`).join('')}</div>`;
     }
-    html += `<div class="sub" style="margin-top:4px">${fmtDay.format(at(v))} · ${windowSpan(v).len}-hour ${S.win === 'run' ? 'running total' : 'window'}</div>`;
+    html += `<div class="sub" style="margin-top:4px">Ends ${fmtDay.format(at(v))}</div>`;
     body.innerHTML = html;
   } catch (e) { console.error(e); if (seq === S.seq || true) body.innerHTML = '<span class="sub">Could not read the distribution here.</span>'; }
 }
@@ -415,7 +415,7 @@ function aboutHtml() {
 }
 function helpHtml() {
   return `<p><b>What this is.</b> The National Blend of Models (NBM) snowfall forecast, shown the way NBM publishes it: not one number per grid cell, but a range of outcomes (15 percentiles from 1st to 99th, the mean, and the chance of reaching set amounts).</p>
-<h4>Windows</h4><ul><li><b>1, 6, 24, 48 and 72 Hours</b> are NBM's own fields, drawn as published: 15 percentiles, the mean and the chance of at least set amounts. Nothing is added up or filled in, so the slider only lands on hours where NBM publishes that window.</li><li><b>Running Total</b> starts at the first window (one hour before the run time) and adds NBM's mean fields, which add exactly. Its percentiles are NBM's own and exist only at hours 5, 23, 47 and 71.</li></ul>
+<h4>Accumulation Periods</h4><ul><li><b>1, 6, 24, 48 and 72 Hours</b> are NBM's own fields, drawn as published: 15 percentiles, the mean and the chance of at least set amounts. Nothing is added up or filled in, so the slider only lands on hours where NBM publishes that window.</li><li><b>Running Total</b> starts at the first window (one hour before the run time) and adds NBM's mean fields, which add exactly. Its percentiles are NBM's own and exist only at hours 5, 23, 47 and 71.</li></ul>
 <h4>Using the map</h4><ul><li>Click the map for the distribution of outcomes at that point.</li><li>Left and right arrow keys step the hour, space plays. The slider only lands on hours where the window exists.</li><li>PNG saves the view with title, legend and credit.</li></ul>
 <h4>Colors</h4><p>Snowfall uses the NWS Boston/Taunton total snowfall legend (the same as the RRFS+HRRR Winter Weather Blender Tool). Chance maps use the blue-purple ramp, drawn from 5%.</p>
 <p class="fine">${SOURCE}. ${CREDIT}.</p>`;
@@ -434,7 +434,7 @@ async function exportPng() {
   put(wx.raster, S.opacity);
   map.getPane('bnd').querySelectorAll('canvas').forEach((c) => put(c));
   const { from, to, len } = windowSpan(S.v), a = at(from), b = at(to);
-  const title = productTitle(), sub = `Valid ${S.win === 'run' ? 'from ' + fmtDay.format(a) + ' to ' : len + ' hours ending '}${fmtDay.format(b)} (${z(b)}) · NBM run ${z(at(0))} ${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(at(0))} · Hour ${S.v}`;
+  const title = productTitle(), sub = `${fmtDay.format(a)} (${z(a)}) to ${fmtDay.format(b)} (${z(b)}) · NBM ${z(at(0))} ${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(at(0))} Run`;
   ctx.font = `700 17px ${fam}`; const tw = Math.max(ctx.measureText(title).width, (ctx.font = `13px ${fam}`, ctx.measureText(sub).width));
   const bx = 10, by = 10, bw = Math.min(W - 20, tw + 24), bh = derivation(S.cur.plan) ? 70 : 52;
   ctx.fillStyle = panel; ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 8); ctx.fill();
@@ -515,7 +515,7 @@ async function boot() {
   if (typeof DecompressionStream === 'undefined') { $('#nodata').style.display = 'flex'; $('#nodata').textContent = 'This browser is too old to read the data files. Use a current Chrome, Edge, Safari or Firefox.'; return; }
   S.man = man; S.ix = C.index(man); S.G = C.makeGrid(man.grid); S.T0 = new Date(man.run.cycle);
   const lastH = Math.max(...man.run.hours);
-  $('#runinfo').textContent = `NBM ${z(S.T0)} ${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(S.T0)} run · to hour ${lastH} · built ${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(man.generated))}`;
+  $('#runinfo').textContent = `NBM ${z(S.T0)} ${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(S.T0)} Run · To Hour ${lastH} · Built ${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(man.generated))}`;
   const stat = C.parseStat(h.s) || S.stat, win = C.WIN_BY[h.w] ? h.w : S.win, v = h.h ? +h.h : 24;
   await select(stat, win, v);
 }
