@@ -77,6 +77,7 @@ Tests: `python -m pytest tests/test_nbm.py` and `node --test tests/core.test.js`
 
 ## Limits
 
+* Station values: the build reads the active ASOS/AWOS stations in the domain from the Iowa Environmental Mesonet (`stations.json`, about 250 for the Northeast; US stations only, no Canadian METARs). The map shows the NBM value at the grid cell nearest each station, as a dot in the map's color and a number. It follows the statistic, window and hour, and can be turned off under Layers. These are forecast grid values at the station location, not observations and not station-adjusted forecasts; labels that would overlap are skipped.
 * Northeast US only by default (Northeast, New England, East US crops are built in; the CONUS west and Alaska are not drawn). Percentiles end at hour 137, the 6-hour and running-total means at hour 263.
 * NBM is itself a statistical blend. Percentiles describe NBM's spread of outcomes, not a verified probability for a point.
 * Snowfall is NBM's own (ASNOW) with its snow-to-liquid ratio.

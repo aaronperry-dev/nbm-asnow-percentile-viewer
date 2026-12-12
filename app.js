@@ -9,6 +9,7 @@ const C = window.NBMCore;
 const DATA = 'data/';
 const $ = (s) => document.querySelector(s);
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const FAM = '"Segoe UI", system-ui, Arial, sans-serif';
 const CREDIT = 'Data compiled and map created by Aaron Perry (aaronperry-dev.github.io)';
 const SOURCE = 'Source: NOAA/NWS National Blend of Models v5, CONUS 2.5 km';
 if (!window.BM) {          // basemap.js missing (stale cache): the snowfall must still draw, on a plain background
@@ -18,7 +19,7 @@ if (!window.BM) {          // basemap.js missing (stale cache): the snowfall mus
 
 const S = {
   man: null, ix: null, G: null, stat: { t: 'pct', p: 50 }, win: '24', v: 24, valid: [], opacity: 0.85, smooth: false, theme: 'light',
-  states: true, counties: false, labels: true, shore: true, scale: true, playing: false, cur: null, seq: 0, point: null, T0: null,
+  states: true, counties: false, labels: true, shore: true, scale: true, stations: true, stn: [], playing: false, cur: null, seq: 0, point: null, T0: null,
 };
 const LUTS = { snow: C.makeLut('snow'), prob: C.makeLut('prob') };
 let map, wx, scaleCtl = null;
@@ -174,6 +175,38 @@ function render() {
   wx.reset();
   wx.paint(S.cur.vals, S.cur.kind, S.smooth);
   wx.raster.style.opacity = S.opacity;
+  drawStations();
+}
+
+// ================================================================================== station values
+/** The NBM value at the grid cell nearest each active ASOS/AWOS station (the list comes from the build), drawn as a dot and a number without the station name.  Redrawn with the map, so it follows the statistic, window and hour. */
+const stnCanvas = document.createElement('canvas');
+function stnText(v, kind) { return kind === 'prob' ? v + '%' : v === 0 ? '0' : v < 10 ? 'T' : (v / 100).toFixed(1); }
+function drawStations() {
+  const size = map.getSize(), pad = 0.25, px = Math.round(size.x * pad), py = Math.round(size.y * pad), cssW = size.x + 2 * px, cssH = size.y + 2 * py, dpr = Math.min(2, window.devicePixelRatio || 1);
+  if (!stnCanvas.parentNode) { stnCanvas.style.position = 'absolute'; stnCanvas.style.pointerEvents = 'none'; map.getPane('stn').appendChild(stnCanvas); }
+  stnCanvas.width = Math.ceil(cssW * dpr); stnCanvas.height = Math.ceil(cssH * dpr); stnCanvas.style.width = cssW + 'px'; stnCanvas.style.height = cssH + 'px';
+  L.DomUtil.setPosition(stnCanvas, map.containerPointToLayerPoint([-px, -py]));
+  if (!S.stations || !S.cur || !S.G || !S.stn.length) return;
+  const ctx = stnCanvas.getContext('2d'), vals = S.cur.vals, kind = S.cur.kind, lut = LUTS[kind], dark = S.theme === 'dark';
+  ctx.scale(dpr, dpr); ctx.textBaseline = 'middle';
+  const ink = dark ? '#eef2f6' : '#141b24', halo = dark ? 'rgba(10,16,24,.88)' : 'rgba(255,255,255,.92)', placed = [];
+  for (const st of S.stn) {
+    if (st.idx == null) st.idx = cellAt(st.lat, st.lon);
+    if (st.idx < 0) continue;
+    const p = map.latLngToContainerPoint([st.lat, st.lon]), x = p.x + px, y = p.y + py;
+    if (x < 0 || y < 0 || x > cssW || y > cssH) continue;
+    const val = stnText(vals[st.idx], kind);
+    ctx.font = `700 11.5px ${FAM}`; const wv = ctx.measureText(val).width;
+    const bx = x - 5, by = y - 8, bw = wv + 14, bh = 16;
+    if (placed.some((q) => bx < q[0] + q[2] && bx + bw > q[0] && by < q[1] + q[3] && by + bh > q[1])) continue;
+    placed.push([bx, by, bw, bh]);
+    const c = lut[vals[st.idx]];
+    ctx.beginPath(); ctx.arc(x, y, 3.6, 0, 6.2832); ctx.fillStyle = c ? `rgb(${c & 255},${(c >> 8) & 255},${(c >> 16) & 255})` : (dark ? '#4a5663' : '#cfd6dd');
+    ctx.fill(); ctx.lineWidth = 1.3; ctx.strokeStyle = dark ? '#e8ecf1' : '#18202a'; ctx.stroke();
+    ctx.lineJoin = 'round'; ctx.lineWidth = 3; ctx.strokeStyle = halo;
+    ctx.font = `700 11.5px ${FAM}`; ctx.strokeText(val, x + 7, y); ctx.fillStyle = ink; ctx.fillText(val, x + 7, y);
+  }
 }
 
 // ================================================================================== selection and loading
@@ -296,6 +329,7 @@ function wire() {
   $('#chkCounties').addEventListener('change', (e) => { S.counties = e.target.checked; BM.set({ counties: S.counties }); saveHash(); });
   $('#chkLabels').addEventListener('change', (e) => { S.labels = e.target.checked; BM.set({ labels: S.labels }); saveHash(); });
   $('#chkShore').addEventListener('change', (e) => { S.shore = e.target.checked; BM.set({ shore: S.shore }); saveHash(); });
+  $('#chkStations').addEventListener('change', (e) => { S.stations = e.target.checked; render(); saveHash(); });
   $('#chkScale').addEventListener('change', (e) => { setScale(e.target.checked); saveHash(); });
   $('#rngOpacity').addEventListener('input', (e) => { S.opacity = +e.target.value / 100; if (wx) wx.raster.style.opacity = S.opacity; saveHash(); });
   $('#chkSmooth').addEventListener('change', (e) => { S.smooth = e.target.checked; render(); saveHash(); });
@@ -305,6 +339,7 @@ function wire() {
 function setTheme(t) {
   S.theme = t; document.body.classList.toggle('dark', t === 'dark'); $('#btnTheme').textContent = t === 'dark' ? 'Light' : 'Dark';
   BM.set({ theme: t }); try { localStorage.setItem('nbm-theme', t); } catch (e) { /* private mode */ }
+  if (map && S.cur) drawStations();
   saveHash();
 }
 function setScale(on) {
@@ -318,7 +353,7 @@ function saveHash() {
   clearTimeout(saveHash.t);
   saveHash.t = setTimeout(() => {
     if (!map || !S.man) return;
-    const c = map.getCenter(), ov = (S.states ? 's' : '') + (S.counties ? 'c' : '') + (S.labels ? 'n' : '') + (S.shore ? '' : 'x') + (S.scale ? 'k' : '');
+    const c = map.getCenter(), ov = (S.states ? 's' : '') + (S.counties ? 'c' : '') + (S.labels ? 'n' : '') + (S.shore ? '' : 'x') + (S.scale ? 'k' : '') + (S.stations ? 't' : '');
     const h = `s=${C.statKey(S.stat)}&w=${S.win}&h=${S.v}&o=${Math.round(S.opacity * 100)}&sm=${S.smooth ? 1 : 0}&ov=${ov}&d=${S.theme === 'dark' ? 1 : 0}&view=${c.lat.toFixed(3)},${c.lng.toFixed(3)},${map.getZoom()}`;
     try { history.replaceState(null, '', '#' + h); } catch (e) { /* sandboxed frame */ }
   }, 250);
@@ -417,6 +452,7 @@ function helpHtml() {
   return `<p><b>What this is.</b> The National Blend of Models (NBM) snowfall forecast, shown the way NBM publishes it: not one number per grid cell, but a range of outcomes (15 percentiles from 1st to 99th, the mean, and the chance of reaching set amounts).</p>
 <h4>Accumulation Periods</h4><ul><li><b>1, 6, 24, 48 and 72 Hours</b> are NBM's own fields, drawn as published: 15 percentiles, the mean and the chance of at least set amounts. Nothing is added up or filled in, so the slider only lands on hours where NBM publishes that window.</li><li><b>Running Total</b> starts at the first window (one hour before the run time) and adds NBM's mean fields, which add exactly. Its percentiles are NBM's own and exist only at hours 5, 23, 47 and 71.</li></ul>
 <h4>Using the map</h4><ul><li>Click the map for the distribution of outcomes at that point.</li><li>Left and right arrow keys step the hour, space plays. The slider only lands on hours where the window exists.</li><li>PNG saves the view with title, legend and credit.</li></ul>
+<h4>Station Values</h4><p>The number beside each dot is the NBM value at the grid cell nearest an active ASOS or AWOS station, for the statistic, period and hour on screen. It is a forecast grid value, not an observation or a station-adjusted forecast. T means under 0.1 in. Crowded labels are skipped and appear as you zoom in. Turn them off under Layers.</p>
 <h4>Colors</h4><p>Snowfall uses the NWS Boston/Taunton total snowfall legend (the same as the RRFS+HRRR Winter Weather Blender Tool). Chance maps use the blue-purple ramp, drawn from 5%.</p>
 <p class="fine">${SOURCE}. ${CREDIT}.</p>`;
 }
@@ -433,6 +469,7 @@ async function exportPng() {
   map.getPane('base').querySelectorAll('canvas').forEach((c) => put(c));
   put(wx.raster, S.opacity);
   map.getPane('bnd').querySelectorAll('canvas').forEach((c) => put(c));
+  if (S.stations) map.getPane('stn').querySelectorAll('canvas').forEach((c) => put(c));
   const { from, to, len } = windowSpan(S.v), a = at(from), b = at(to);
   const title = productTitle(), sub = `${fmtDay.format(a)} (${z(a)}) to ${fmtDay.format(b)} (${z(b)}) · NBM ${z(at(0))} ${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(at(0))} Run`;
   ctx.font = `700 17px ${fam}`; const tw = Math.max(ctx.measureText(title).width, (ctx.font = `13px ${fam}`, ctx.measureText(sub).width));
@@ -464,9 +501,9 @@ async function exportPng() {
 // ================================================================================== startup
 function initMap(h) {
   map = L.map('map', { zoomControl: true, zoomSnap: 0.5, zoomDelta: 0.5, wheelPxPerZoomLevel: 90, zoomAnimation: false, fadeAnimation: false, markerZoomAnimation: false, minZoom: 5, maxZoom: 10, preferCanvas: true, attributionControl: true });
-  for (const [n, zi] of [['base', 200], ['wx', 250], ['bnd', 300]]) { const p = map.createPane(n); p.style.zIndex = zi; if (n !== 'base') p.style.pointerEvents = 'none'; }
+  for (const [n, zi] of [['base', 200], ['wx', 250], ['bnd', 300], ['stn', 320]]) { const p = map.createPane(n); p.style.zIndex = zi; if (n !== 'base') p.style.pointerEvents = 'none'; }
   map.attributionControl.setPrefix(false);
-  map.attributionControl.addAttribution(`${CREDIT} · <a href="https://www.naturalearthdata.com/">Natural Earth</a>, US Census Bureau, <a href="https://www.geonames.org/">GeoNames</a> · NBM data: NOAA/NWS`);
+  map.attributionControl.addAttribution(`${CREDIT} · <a href="https://www.naturalearthdata.com/">Natural Earth</a>, US Census Bureau, <a href="https://www.geonames.org/">GeoNames</a> · Stations: <a href="https://mesonet.agron.iastate.edu/">Iowa Environmental Mesonet</a> · NBM data: NOAA/NWS`);
   BM.init(map);
   const v = (h.view || '').split(',').map(Number);
   if (v.length === 3 && v.every(Number.isFinite)) map.setView([v[0], v[1]], v[2]); else map.fitBounds([[38.9, -80.8], [47.5, -66.5]]);
@@ -495,8 +532,8 @@ async function boot() {
   try { if (h.d == null) theme = localStorage.getItem('nbm-theme') || 'light'; } catch (e) { /* private mode */ }
   if (h.o) S.opacity = clamp(+h.o / 100, 0.3, 1); $('#rngOpacity').value = Math.round(S.opacity * 100);
   if (h.sm === '1') { S.smooth = true; $('#chkSmooth').checked = true; }
-  if (h.ov != null) { S.states = h.ov.includes('s'); S.counties = h.ov.includes('c'); S.labels = h.ov.includes('n'); S.shore = !h.ov.includes('x'); S.scale = h.ov.includes('k'); }
-  $('#chkStates').checked = S.states; $('#chkCounties').checked = S.counties; $('#chkLabels').checked = S.labels; $('#chkShore').checked = S.shore; $('#chkScale').checked = S.scale;
+  if (h.ov != null) { S.states = h.ov.includes('s'); S.counties = h.ov.includes('c'); S.labels = h.ov.includes('n'); S.shore = !h.ov.includes('x'); S.scale = h.ov.includes('k'); S.stations = h.ov.includes('t'); }
+  $('#chkStates').checked = S.states; $('#chkCounties').checked = S.counties; $('#chkLabels').checked = S.labels; $('#chkShore').checked = S.shore; $('#chkScale').checked = S.scale; $('#chkStations').checked = S.stations;
   initMap(h);
   setTheme(theme);
   BM.set({ states: S.states, counties: S.counties, labels: S.labels, shore: S.shore, vector: true, theme });
@@ -514,6 +551,7 @@ async function boot() {
   } catch (e) { console.error(e); $('#nodata').style.display = 'flex'; $('#runinfo').textContent = 'No data'; return; }
   if (typeof DecompressionStream === 'undefined') { $('#nodata').style.display = 'flex'; $('#nodata').textContent = 'This browser is too old to read the data files. Use a current Chrome, Edge, Safari or Firefox.'; return; }
   S.man = man; S.ix = C.index(man); S.G = C.makeGrid(man.grid); S.T0 = new Date(man.run.cycle);
+  try { const rs = await fetch(DATA + 'stations.json?g=' + encodeURIComponent(man.generated)); if (rs.ok) S.stn = (await rs.json()).stations.map((q) => ({ id: q[0], name: q[1], lat: q[2], lon: q[3] })); } catch (e) { /* no station labels */ }
   const lastH = Math.max(...man.run.hours);
   $('#runinfo').textContent = `NBM ${z(S.T0)} ${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(S.T0)} Run · To Hour ${lastH} · Built ${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(man.generated))}`;
   const stat = C.parseStat(h.s) || S.stat, win = C.WIN_BY[h.w] ? h.w : S.win, v = h.h ? +h.h : 24;

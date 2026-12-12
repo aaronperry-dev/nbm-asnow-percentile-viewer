@@ -104,6 +104,48 @@ def available_ext(cycle, procs: int = 16):
     return dict(sorted(out.items()))
 
 
+# ------------------------------------------------------------------------------------------------------ stations
+IEM = "https://mesonet.agron.iastate.edu/geojson/network/{}_ASOS.geojson"
+
+
+def parse_stations(features: list, dom: dict, pad: float = 0.3) -> list:
+    """Active ASOS/AWOS (METAR) stations inside the domain box, as [id, name, lat, lon], airports with a letters-only id first (the page draws them first when labels crowd)."""
+    out = []
+    for f in features:
+        p = f.get("properties") or {}
+        if p.get("archive_end") is not None or p.get("online") is False:
+            continue
+        lon, lat = f["geometry"]["coordinates"][:2]
+        if not (dom["lon0"] - pad <= lon <= dom["lon1"] + pad and dom["lat0"] - pad <= lat <= dom["lat1"] + pad):
+            continue
+        sid = str(f.get("id") or p.get("sid") or "")
+        if sid:
+            out.append([sid, str(p.get("sname") or sid).strip(), round(lat, 4), round(lon, 4)])
+    out.sort(key=lambda r: (not r[0].isalpha(), r[0]))
+    return out
+
+
+def fetch_stations(domain_name: str, from_live: str | None = None) -> list:
+    """The domain's station list from the Iowa Environmental Mesonet; if that fails, the list on the live site.  An empty list just means no station labels."""
+    dom = nbm.DOMAINS[domain_name]
+    feats = []
+    try:
+        with ThreadPoolExecutor(6) as ex, requests.Session() as sess:
+            for r in ex.map(lambda st: _get(sess, IEM.format(st), timeout=60).json()["features"], nbm.DOMAIN_STATES[domain_name]):
+                feats += r
+        out = parse_stations(feats, dom)
+        if out:
+            return out
+    except Exception as e:
+        print(f"station list: {e}", flush=True)
+    if from_live:
+        try:
+            return requests.get(from_live.rstrip("/") + "/data/stations.json", headers=UA, timeout=30).json()["stations"]
+        except Exception as e:
+            print(f"station list from the live site: {e}", flush=True)
+    return []
+
+
 # ------------------------------------------------------------------------------------------------------ one forecast hour
 def dataset_of(m: nbm.Msg) -> str | None:
     """Which file a message belongs to ("w24.p90", "w6.mean", "w1.x3": window length, then the statistic), or None when this viewer does not store it."""
@@ -263,6 +305,9 @@ def main(argv=None) -> int:
         set_output(built="false")
         return 1
 
+    stations = fetch_stations(a.domain, a.from_live)
+    (Path(a.out) / "stations.json").write_text(json.dumps(dict(source="Iowa Environmental Mesonet, active ASOS/AWOS stations", stations=stations), separators=(",", ":")))
+    print(f"{len(stations)} stations", flush=True)
     entries = write_datasets(frames, outdir, shape)
     man = make_manifest(cycle, entries, a.domain, win, lam, missing, hours)
     (Path(a.out) / "manifest.json").write_text(json.dumps(man, separators=(",", ":")))

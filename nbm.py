@@ -89,6 +89,14 @@ DOMAINS = {
     "eastus": dict(lon0=-91.0, lon1=-66.0, lat0=30.0, lat1=48.5),
 }
 
+# States whose ASOS/AWOS networks (Iowa Environmental Mesonet) can fall inside each domain.
+_NE = ["ME", "NH", "VT", "MA", "CT", "RI", "NY", "NJ", "PA", "DE", "MD", "DC", "OH", "MI", "WV", "VA"]
+DOMAIN_STATES = {
+    "northeast": _NE,
+    "newengland": ["ME", "NH", "VT", "MA", "CT", "RI", "NY"],
+    "eastus": sorted(set(_NE) | {"AL", "AR", "FL", "GA", "IL", "IN", "IA", "KY", "LA", "MN", "MS", "MO", "NC", "SC", "TN", "WI"}),
+}
+
 
 def window_for(domain: dict, lam: Lambert | None = None):
     """Index window (j0, j1, i0, i1) of a lat/lon box on the full grid (j counts north from the south-west corner)."""
