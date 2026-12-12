@@ -83,7 +83,7 @@ function productTitle() { return `${period()} Snowfall: ${C.statLabel(S.stat)}`;
 function kindOf() { return S.stat.t === 'prob' ? 'prob' : 'snow'; }
 const tzFmt = (opts) => new Intl.DateTimeFormat(undefined, opts);
 const fmtDay = tzFmt({ weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', timeZoneName: 'short' });
-const fmtShort = tzFmt({ weekday: 'short', hour: 'numeric' });
+const fmtShort = tzFmt({ weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric' });
 const at = (h) => new Date(S.T0.getTime() + h * 3600e3);
 const z = (d) => String(d.getUTCHours()).padStart(2, '0') + 'Z';
 function windowSpan(v) {
@@ -232,8 +232,8 @@ function preload(plan) {
 }
 function timeLabel() {
   const v = S.v, sp = windowSpan(v), end = at(v), start = at(sp.from);
-  $('#tlHour').textContent = `Hour ${v} · Ends ${fmtDay.format(end)}`;
-  $('#tlValid').innerHTML = `<b>${sp.len}-hour ${S.win === 'run' ? 'running total' : 'accumulation'}</b> from ${fmtShort.format(start)} (${z(start)})`;
+  $('#tlHour').textContent = `Hour ${v} · ${fmtDay.format(end)}`;
+  $('#tlValid').innerHTML = `<b>${sp.len}-hour ${S.win === 'run' ? 'running total' : 'accumulation'}</b>: ${fmtShort.format(start)} (${z(start)}) to ${fmtShort.format(end)} (${z(end)})`;
   const sl = $('#slider'); sl.max = Math.max(0, S.valid.length - 1); sl.value = Math.max(0, S.valid.indexOf(S.v));
 }
 
@@ -377,7 +377,7 @@ async function drawPoint() {
     if (prob && prob.every(Boolean)) {
       html += `<div class="pr">${thrs.map((t, k) => `<span>≥${C.fmtIn(t)} in: <b>${prob[k].v}%</b></span>`).join('')}</div>`;
     }
-    html += `<div class="sub" style="margin-top:4px">Ends ${fmtDay.format(at(v))}</div>`;
+    html += `<div class="sub" style="margin-top:4px">${windowSpan(v).len}-hour ${S.win === 'run' ? 'running total' : 'accumulation'}: ${fmtShort.format(at(windowSpan(v).from))} (${z(at(windowSpan(v).from))}) to ${fmtShort.format(at(v))} (${z(at(v))})</div>`;
     body.innerHTML = html;
   } catch (e) { console.error(e); if (seq === S.seq || true) body.innerHTML = '<span class="sub">Could not read the distribution here.</span>'; }
 }
