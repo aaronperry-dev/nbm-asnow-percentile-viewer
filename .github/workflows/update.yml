@@ -2,10 +2,11 @@ name: Update NBM data and deploy
 
 on:
   schedule:
-    # Only around the 00/06/12/18Z cycles. NBM's 1-hour and 6-hour snowfall windows to hour 54 are out about 1 to 1.5 h after the cycle time and the rest of the
-    # forecast (the 6-hour means to hour 264) a little later, so the build looks every 30 min from 1 to 4 h after the cycle (:10 and :40, off the congested top of the
-    # hour). Most polls find nothing new and end in seconds. There is no polling outside those windows.
-    - cron: "10,40 1-4,7-10,13-16,19-22 * * *"
+    # Only around the 01/07/13/19Z cycles, the four runs that carry NBM's full snowfall suite (native 1, 6, 24, 48 and 72 hour windows to hour 137). In the runs checked
+    # on 2026-12-11 the last of those files (hour 137) was out about 1 h 40 min after the cycle time, so the build looks every 30 min from 1 to 4 h after the cycle
+    # (:10 and :40, off the congested top of the hour). Most polls find nothing new and end in seconds. There is no polling outside those windows. First scheduled
+    # runs have not been watched yet.
+    - cron: "10,40 2-5,8-11,14-17,20-23 * * *"
   workflow_dispatch:           # always builds
   push:
     branches: [main]
@@ -53,8 +54,8 @@ jobs:
           echo "deployed site: $url"
           echo "url=$url" >> "$GITHUB_OUTPUT"
 
-      # Picks the newest 00/06/12/18Z run whose 6-hour percentiles (to hour 54) are all out. A scheduled poll skips the build (built=false) if the deployed site already
-      # has that run with every mean hour NOAA has published. A push or a manual run always builds everything from NOAA.
+      # Picks the newest 01/07/13/19Z run whose last (hour 137) 6-hour percentile file is out. A scheduled poll skips the build (built=false) if the deployed site already
+      # has that run with every forecast hour NOAA has published. A push or a manual run always builds everything from NOAA.
       - name: Build data
         id: build
         env:
