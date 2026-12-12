@@ -134,3 +134,13 @@ def test_companion_run_supplies_the_six_hour_mean_past_hour_137():
     # the 12Z run's window ending 144 (06Z to 12Z... same clock hours as the 13Z run's window ending 143)
     assert nbm.EXT_FETCH[0] == 144 and nbm.EXT_FETCH[-1] == 264 and nbm.EXT_SHIFT == -1 and nbm.LAST_FRAME == nbm.EXT_FETCH[-1] + nbm.EXT_SHIFT
     assert [h + nbm.EXT_SHIFT for h in nbm.EXT_FETCH][:3] == [143, 149, 155]          # continues the 5, 11 ... 137 series (steps of 6)
+
+
+def test_parse_stations_keeps_active_stations_in_the_box_airports_first():
+    dom = dict(lon0=-80.0, lon1=-70.0, lat0=40.0, lat1=48.0)
+    f = lambda sid, lon, lat, **p: dict(id=sid, geometry=dict(coordinates=[lon, lat]), properties=dict(sname=sid + " name", **p))
+    feats = [f("1P1", -71.0, 43.0), f("BTV", -73.15, 44.47, archive_end=None), f("OLD", -72.0, 42.0, archive_end="2001-01-01"), f("OFF", -72.0, 42.0, online=False),
+             f("WEST", -95.0, 42.0), f("PWM", -70.3, 43.6), f("EDGE", -69.9, 43.0)]
+    out = build.parse_stations(feats, dom)
+    assert [r[0] for r in out] == ["BTV", "EDGE", "PWM", "1P1"]          # letters-only ids first; retired, offline and out-of-box stations dropped; a 0.3 degree margin stays
+    assert out[0] == ["BTV", "BTV name", 44.47, -73.15]
