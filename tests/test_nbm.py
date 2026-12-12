@@ -12,51 +12,70 @@ import build  # noqa: E402
 import nbm  # noqa: E402
 
 IDX = """\
-1:0:d=2026121112:TMP:2 m above ground:1 hour fcst:
-2:1000:d=2026121112:ASNOW:surface:0-1 hour acc@(fcst,dt=1 hour),missing=0:1% level
-3:2000:d=2026121112:ASNOW:surface:0-1 hour acc@(fcst,dt=1 hour),missing=0:50% level
-4:3000:d=2026121112:ASNOW:surface:0-1 hour acc fcst:
-5:4000:d=2026121112:ASNOW:surface:0-1 hour acc fcst:prob >0.00254
-6:5000:d=2026121112:ASNOW:surface:0-6 hour acc@(fcst,dt=6 hour),missing=0:90% level
-7:6000:d=2026121112:ASNOW:surface:0-6 hour acc fcst:prob >0.0254
-8:7000:d=2026121112:ASNOW:surface:0-6 hour acc fcst:prob <0.0254
-9:8000:d=2026121112:ASNOW:surface:0-6 hour acc fcst:
-10:9000:d=2026121112:ASNOW:surface:60-66 hour acc fcst:
-11:9500:d=2026121112:TMP:2 m above ground:66 hour fcst:
+1:0:d=2026121113:TMP:2 m above ground:1 hour fcst:
+2:1000:d=2026121113:ASNOW:surface:22-23 hour acc@(fcst,dt=1 hour),missing=0:1% level
+3:2000:d=2026121113:ASNOW:surface:22-23 hour acc@(fcst,dt=1 hour),missing=0:50% level
+4:3000:d=2026121113:ASNOW:surface:22-23 hour acc fcst:
+5:4000:d=2026121113:ASNOW:surface:22-23 hour acc fcst:prob >0.00254
+6:5000:d=2026121113:ASNOW:surface:17-23 hour acc@(fcst,dt=6 hour),missing=0:90% level
+7:6000:d=2026121113:ASNOW:surface:17-23 hour acc fcst:prob >0.0254
+8:7000:d=2026121113:ASNOW:surface:17-23 hour acc fcst:prob <0.0254
+9:8000:d=2026121113:ASNOW:surface:17-23 hour acc fcst:
+10:9000:d=2026121113:ASNOW:surface:-1-23 hour acc@(fcst,dt=24 hour),missing=0:50% level
+11:9500:d=2026121113:ASNOW:surface:-1-23 hour acc fcst:prob >0.4572
+12:9700:d=2026121113:ASNOW:surface:-1-23 hour acc fcst:
+13:9800:d=2026121113:ASNOW:surface:23-47 hour acc fcst:prob >0.0254
+14:9900:d=2026121113:TMP:2 m above ground:23 hour fcst:
 """
 
 
 def test_parse_idx_kinds_and_byte_ranges():
     m = nbm.parse_idx(IDX)
     kinds = [(x.kind, x.t0, x.t1, x.pct) for x in m]
-    assert kinds == [("pct", 0, 1, 1), ("pct", 0, 1, 50), ("mean", 0, 1, None), ("prob", 0, 1, None), ("pct", 0, 6, 90),
-                     ("prob", 0, 6, None), ("mean", 0, 6, None), ("mean", 60, 66, None)]       # the "prob <" message and non-ASNOW lines are ignored
+    assert kinds == [("pct", 22, 23, 1), ("pct", 22, 23, 50), ("mean", 22, 23, None), ("prob", 22, 23, None), ("pct", 17, 23, 90),
+                     ("prob", 17, 23, None), ("mean", 17, 23, None), ("pct", -1, 23, 50), ("prob", -1, 23, None), ("mean", -1, 23, None), ("prob", 23, 47, None)]
     assert m[0].start == 1000 and m[0].end == 1999
-    assert m[-1].end == 9499
+    assert m[9].end == 9799                                   # the "prob <" message and non-ASNOW lines are ignored, the next message ends the byte range
     assert m[3].thr_m == pytest.approx(0.00254)
+    assert [x.length for x in m if x.t0 == -1] == [24, 24, 24]        # a window can start before the run time
+
+
+def test_wanted_keeps_windows_that_end_at_this_hour():
+    m = nbm.wanted(nbm.parse_idx(IDX), 23)
+    assert {(x.t0, x.t1) for x in m} == {(22, 23), (17, 23), (-1, 23)}          # the 23-47 probability repeated in this file belongs to hour 47's file
+    assert nbm.wanted(nbm.parse_idx(IDX), 47)[0].t0 == 23
 
 
 def test_dataset_names():
-    m = {(x.kind, x.t1, x.pct): x for x in nbm.parse_idx(IDX)}
-    assert build.dataset_of(m[("pct", 1, 1)]) == "h1.p01"
-    assert build.dataset_of(m[("pct", 6, 90)]) == "h6.p90"
-    assert build.dataset_of(m[("mean", 1, None)]) == "h1.mean"
-    assert build.dataset_of(m[("mean", 66, None)]) == "m6.mean"
-    prob1 = [x for x in nbm.parse_idx(IDX) if x.kind == "prob" and x.length == 1][0]
-    assert build.dataset_of(prob1) == "h1.x0"
-    prob6 = [x for x in nbm.parse_idx(IDX) if x.kind == "prob" and x.length == 6][0]
-    assert build.dataset_of(prob6) == "h6.x1"                 # 1 in is the second 6-hour threshold
+    ms = nbm.parse_idx(IDX)
+    by = {(x.kind, x.t0, x.t1, x.pct): x for x in ms}
+    assert build.dataset_of(by[("pct", 22, 23, 1)]) == "w1.p01"
+    assert build.dataset_of(by[("pct", 17, 23, 90)]) == "w6.p90"
+    assert build.dataset_of(by[("pct", -1, 23, 50)]) == "w24.p50"
+    assert build.dataset_of(by[("mean", 22, 23, None)]) == "w1.mean"
+    assert build.dataset_of(by[("mean", 17, 23, None)]) == "w6.mean"
+    assert build.dataset_of(by[("mean", -1, 23, None)]) == "w24.mean"
+    probs = [x for x in ms if x.kind == "prob"]
+    assert build.dataset_of(probs[0]) == "w1.x0"
+    assert build.dataset_of(probs[1]) == "w6.x1"            # 1 in is the second 6-hour threshold
+    assert build.dataset_of(probs[2]) == "w24.x8"           # 18 in is the ninth 24-hour threshold
+    assert build.dataset_of(probs[3]) == "w24.x1"           # 1 in
+    assert build.dataset_of(nbm.Msg(1, 0, 10, 0, 3, "mean")) is None          # NBM publishes no 3-hour window
 
 
-def test_no_percentiles_past_hour_54():
-    late = nbm.Msg(1, 0, 10, 54, 60, "pct", pct=50)
-    assert build.dataset_of(late) is None
-    assert build.dataset_of(nbm.Msg(1, 0, 10, 54, 60, "mean")) == "m6.mean"
-
-
-def test_thresholds_in_inches():
+def test_windows_thresholds_and_hours():
+    assert nbm.WLENS == (1, 6, 24, 48, 72) and nbm.CYCLES == (1, 7, 13, 19)
     assert nbm.THR_IN[1] == [0.1, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0]
     assert nbm.THR_IN[6] == [0.1, 1.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0]
+    assert nbm.THR_IN[24] == [0.1, 1.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 18.0, 24.0]
+    assert nbm.THR_IN[48] == [1.0, 2.0, 4.0, 6.0, 8.0, 12.0, 18.0, 24.0, 30.0, 36.0]
+    assert nbm.THR_IN[72] == [1.0, 4.0, 6.0, 8.0, 12.0, 18.0, 24.0, 30.0, 36.0, 48.0]
+    assert nbm.FETCH_HOURS[:3] == [1, 2, 3] and nbm.FETCH_HOURS[-1] == 137 and 137 in nbm.FETCH_HOURS and 53 in nbm.FETCH_HOURS and 54 not in nbm.FETCH_HOURS
+
+
+def test_candidate_cycles_are_the_full_suite_runs():
+    c = nbm.candidate_cycles(datetime(2026, 12, 11, 23, 30, tzinfo=timezone.utc), 3)
+    assert [x.hour for x in c] == [19, 13, 7] and c[0].day == 11
 
 
 def test_units_and_clipping():
@@ -95,14 +114,14 @@ def test_write_datasets_and_manifest(tmp_path):
     win = nbm.window_for(nbm.DOMAINS["northeast"], lam)
     shape = (win[1] - win[0], win[3] - win[2])
     z16 = np.zeros(shape, np.uint16)
-    frames = {("h6.p50", 12): nbm.pack(z16), ("h6.p50", 6): nbm.pack(z16 + 1), ("h6.x0", 6): nbm.pack(z16.astype(np.uint8))}
+    frames = {("w6.p50", 11): nbm.pack(z16), ("w6.p50", 5): nbm.pack(z16 + 1), ("w6.x0", 5): nbm.pack(z16.astype(np.uint8))}
     ent = build.write_datasets(frames, tmp_path, shape)
-    assert ent["h6.p50"]["hours"] == [6, 12] and ent["h6.p50"]["dtype"] == "u16" and ent["h6.x0"]["dtype"] == "u8"
-    raw = (tmp_path / "h6.p50.bin").read_bytes()
-    o = ent["h6.p50"]["offsets"]
+    assert ent["w6.p50"]["hours"] == [5, 11] and ent["w6.p50"]["dtype"] == "u16" and ent["w6.x0"]["dtype"] == "u8"
+    raw = (tmp_path / "w6.p50.bin").read_bytes()
+    o = ent["w6.p50"]["offsets"]
     assert o[0] == 0 and o[-1] == len(raw)
-    assert nbm.unpack(raw[o[0]:o[1]], shape, "u16").max() == 1          # hour 6 is the first frame whatever the dict order
-    man = build.make_manifest(datetime(2026, 12, 11, 18, tzinfo=timezone.utc), ent, "northeast", win, lam, [], [6, 12])
+    assert nbm.unpack(raw[o[0]:o[1]], shape, "u16").max() == 1          # hour 5 is the first frame whatever the dict order
+    man = build.make_manifest(datetime(2026, 12, 11, 13, tzinfo=timezone.utc), ent, "northeast", win, lam, [], [5, 11])
     json.dumps(man)
-    assert man["run"]["id"] == "20261211T18" and man["grid"]["nx"] == shape[1] and man["grid"]["ny"] == shape[0]
+    assert man["run"]["id"] == "20261211T13" and man["run"]["hours"] == [5, 11] and man["format"] == 2 and set(man["windows"]) == {"1", "6", "24", "48", "72"} and man["grid"]["nx"] == shape[1] and man["grid"]["ny"] == shape[0]
     assert man["grid"]["x0"] == pytest.approx(lam.x0 + win[2] * lam.DX)
