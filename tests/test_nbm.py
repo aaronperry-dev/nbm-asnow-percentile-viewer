@@ -70,7 +70,7 @@ def test_windows_thresholds_and_hours():
     assert nbm.THR_IN[24] == [0.1, 1.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 18.0, 24.0]
     assert nbm.THR_IN[48] == [1.0, 2.0, 4.0, 6.0, 8.0, 12.0, 18.0, 24.0, 30.0, 36.0]
     assert nbm.THR_IN[72] == [1.0, 4.0, 6.0, 8.0, 12.0, 18.0, 24.0, 30.0, 36.0, 48.0]
-    assert nbm.FETCH_HOURS[:3] == [1, 2, 3] and nbm.FETCH_HOURS[-1] == 137 and 137 in nbm.FETCH_HOURS and 53 in nbm.FETCH_HOURS and 54 not in nbm.FETCH_HOURS
+    assert nbm.FETCH_HOURS[:3] == [1, 2, 3] and nbm.FETCH_HOURS[-1] == 140 and 137 in nbm.FETCH_HOURS and 53 in nbm.FETCH_HOURS
 
 
 def test_candidate_cycles_are_the_full_suite_runs():
@@ -123,7 +123,7 @@ def test_write_datasets_and_manifest(tmp_path):
     assert nbm.unpack(raw[o[0]:o[1]], shape, "u16").max() == 1          # hour 5 is the first frame whatever the dict order
     man = build.make_manifest(datetime(2026, 12, 11, 13, tzinfo=timezone.utc), ent, "northeast", win, lam, [], [5, 11])
     json.dumps(man)
-    assert man["run"]["id"] == "20261211T13" and man["run"]["hours"] == [5, 11] and man["format"] == 2 and set(man["windows"]) == {"1", "6", "24", "48", "72"} and man["grid"]["nx"] == shape[1] and man["grid"]["ny"] == shape[0]
+    assert man["run"]["id"] == "20261211T13" and man["run"]["hours"] == [5, 11] and man["format"] == 3 and set(man["windows"]) == {"1", "6", "24", "48", "72"} and man["grid"]["nx"] == shape[1] and man["grid"]["ny"] == shape[0]
     assert man["grid"]["x0"] == pytest.approx(lam.x0 + win[2] * lam.DX)
 
 
@@ -133,7 +133,8 @@ def test_companion_run_supplies_the_six_hour_mean_past_hour_137():
     assert nbm.companion(datetime(2026, 12, 12, 1, tzinfo=timezone.utc)) == datetime(2026, 12, 12, 0, tzinfo=timezone.utc)
     # the 12Z run's window ending 144 (06Z to 12Z... same clock hours as the 13Z run's window ending 143)
     assert nbm.EXT_FETCH[0] == 144 and nbm.EXT_FETCH[-1] == 264 and nbm.EXT_SHIFT == -1 and nbm.LAST_FRAME == nbm.EXT_FETCH[-1] + nbm.EXT_SHIFT
-    assert [h + nbm.EXT_SHIFT for h in nbm.EXT_FETCH][:3] == [143, 149, 155]          # continues the 5, 11 ... 137 series (steps of 6)
+    assert [h + nbm.EXT_SHIFT for h in nbm.EXT_FETCH][:3] == [143, 146, 149]          # every 3 hours (the wind); the 6-hour windows are every other one: 143, 149, 155 continue 5, 11 ... 137
+    assert [h + nbm.EXT_SHIFT for h in nbm.EXT_FETCH if h % 6 == 0][:3] == [143, 149, 155]
 
 
 def test_parse_stations_keeps_active_stations_in_the_box_airports_first():
@@ -144,3 +145,43 @@ def test_parse_stations_keeps_active_stations_in_the_box_airports_first():
     out = build.parse_stations(feats, dom)
     assert [r[0] for r in out] == ["BTV", "EDGE", "PWM", "1P1"]          # letters-only ids first; retired, offline and out-of-box stations dropped; a 0.3 degree margin stays
     assert out[0] == ["BTV", "BTV name", 44.47, -73.15]
+
+
+IDX2 = """1:0:d=2026121219:APCP:surface:0-1 hour acc fcst:
+2:1000:d=2026121219:APCP:surface:0-1 hour acc fcst:prob >0.254
+3:2000:d=2026121219:APCP:surface:5-11 hour acc fcst:
+4:3000:d=2026121219:APCP:surface:6-18 hour acc fcst:
+5:4000:d=2026121219:WIND:10 m above ground:11 hour fcst:
+6:5000:d=2026121219:WIND:10 m above ground:11 hour fcst:ens std dev
+7:6000:d=2026121219:GUST:10 m above ground:11 hour fcst:
+8:7000:d=2026121219:GUST:surface:11 hour fcst:
+9:8000:d=2026121219:TMP:2 m above ground:11 hour fcst:
+"""
+
+
+def test_qpf_wind_and_gust_messages():
+    ms = nbm.parse_idx(IDX2)
+    assert [(m.var, m.kind, m.t0, m.t1, m.length) for m in ms] == [("APCP", "mean", 0, 1, 1), ("APCP", "mean", 5, 11, 6), ("APCP", "mean", 6, 18, 12), ("WIND", "inst", 11, 11, 0), ("GUST", "inst", 11, 11, 0)]
+    assert [m.var for m in nbm.wanted(ms, 11)] == ["APCP", "WIND", "GUST"]          # the 12-hour QPF is not stored; the 1-hour window ended at hour 1
+    assert [m.var for m in nbm.wanted(ms, 1)] == ["APCP"]
+    names = [build.dataset_of(m) for m in ms]
+    assert names == ["q1.mean", "q6.mean", None, "wind.inst", "gust.inst"]
+    assert ms[3].end == 4999 and ms[4].end == 6999          # the "ens std dev" line is skipped and ends no range early for the next message
+
+
+def test_qpf_and_wind_units():
+    assert nbm.to_qpf(np.array([0.0, 0.254, 3.048, 25.4, np.nan])).tolist() == [0, 1, 12, 100, 0]          # mm -> hundredths of an inch
+    assert nbm.to_mph(np.array([0.0, 14.6, 44.7, 1000.0, np.nan])).tolist() == [0, 33, 100, 255, 0]          # m/s -> whole mph, clipped to a byte
+    assert build.convert(nbm.Msg(1, 0, 10, 0, 6, "mean", var="APCP"), np.array([25.4])).tolist() == [100]
+
+
+def test_gust_swath_is_the_running_maximum(tmp_path):
+    shape = (4, 5)
+    g = {1: 10, 2: 30, 3: 20, 6: 25, 9: 40}
+    base = np.arange(20, dtype=np.uint8).reshape(shape)
+    frames = {("gust.inst", h): nbm.pack(np.minimum(base + v, 255).astype(np.uint8)) for h, v in g.items()}
+    assert build.add_gust_swath(frames, shape) == 5
+    sw = {h: nbm.unpack(frames[("gswath.inst", h)], shape, "u8") for h in g}
+    assert [int(sw[h][0, 0]) for h in g] == [10, 30, 30, 30, 40]          # never decreases, stays at the highest gust so far
+    ent = build.write_datasets({k: v for k, v in frames.items() if k[0] == "gswath.inst"}, tmp_path, shape)
+    assert ent["gswath.inst"]["dtype"] == "u8" and ent["gswath.inst"]["hours"] == [1, 2, 3, 6, 9]

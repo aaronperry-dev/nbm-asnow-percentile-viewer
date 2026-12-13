@@ -1,10 +1,10 @@
 # NBM Snowfall Percentile Viewer
 
-A GitHub Pages viewer for the **National Blend of Models (NBM) v5 snowfall probability fields** on NBM's native 2.5 km grid, for the Northeast US. It shows the 15 published percentiles (1st to 99th), the mean, and the chance of reaching set amounts, in 1, 6, 24, 48 and 72 hour windows, plus a running total of the mean.
+A GitHub Pages viewer for the **National Blend of Models (NBM) v5 snowfall probability fields** on NBM's native 2.5 km grid, for the Northeast US. It shows the 15 published percentiles (1st to 99th), the mean, and the chance of reaching set amounts, in 1, 6, 24, 48 and 72 hour windows, plus a running total of the mean. A Variable menu adds **QPF** for the same periods, **10 m wind speed**, **10 m wind gust** and a **running max wind gust** swath, all in imperial units.
 
 Data compiled and map created by Aaron Perry (aaronperry-dev.github.io). Source: NOAA/NWS National Blend of Models, from the public AWS bucket `noaa-nbm-grib2-pds`.
 
-Colors: the NWS Boston/Taunton total snowfall legend (the "Snow" ramp used in the RRFS+HRRR Winter Weather Blender Tool); chance maps use the blue-purple ramp from 5%. Imperial units. Each cell is drawn as the cell NBM computed (no smoothing unless you turn it on under Display).
+Colors, taken from the author's other projects: snowfall and QPF use the NWS Boston/Taunton total snowfall and total precipitation legends (the "Snow" and "QPF" ramps of the RRFS+HRRR Winter Weather Blender Tool); wind speed uses the 11-class wind legend (5 to 70 mph) of the Ensemble Blender Tool; wind gust and the running max gust use its 17-class NWS Portland/Gray maximum wind gust legend (0 to 150 mph); chance maps use the blue-purple ramp from 5%. Imperial units. Each cell is drawn as the cell NBM computed (no smoothing unless you turn it on under Display).
 
 ## What NBM publishes, and what this page does with it
 
@@ -32,6 +32,17 @@ The page draws NBM's published fields as they are. **Percentiles are never added
 
 There is no 3 or 12 hour window: NBM does not publish them, and summing percentile fields gives wrong results (measured: low and middle percentiles come out far too low, and a summed running-total percentile could fall as time went on). Past hour 137 the full-suite runs have no snowfall at all. The only field that goes on is the 6-hour mean, to hour 264, in the 00/06/12/18Z run one hour earlier (its windows cover the same clock hours as this run's windows ending 143, 149 ... 263). The build adds those frames to the 6-hour mean, so the 6 Hours mean and the Running Total mean run to hour 263. Percentiles, chances and the 1, 24, 48 and 72 hour windows end at 137 (1 hour at 48).
 
+### QPF, wind and gust (audited on the 19Z, 13Z, 07Z and 18Z runs of 2026-12-12)
+
+| Field | What NBM publishes | What this page draws |
+|---|---|---|
+| QPF (APCP) | One forecast field, **no percentiles**. 1-hour windows ending at every hour 1 to 140, 6-hour windows ending 11, 17 ... 137 (and every 6 hours to 263 in the 00/06/12/18Z run). No 12, 24, 48 or 72-hour windows. Only a "chance of at least 0.01 in" exists (not drawn). | 1 and 6 hours: NBM's field. **24, 48, 72 hours and the Running Total are sums of 6-hour windows** (the legend says "Sum of NBM QPF"); the Running Total starts at the run time with the 1-hour windows of hours 1 to 5 and never decreases. |
+| Wind speed, 10 m | One field at the valid hour: every hour to 48, every 3 hours to 140 (to 192 in the companion run, then every 6 hours to 264). No percentiles. | The field, whole mph. Labeled "Wind Speed", not "Mean": the file does not say it is a mean. |
+| Wind gust, 10 m | Same hours as the wind. | The field, whole mph, with its own legend. |
+| Running max wind gust | Not an NBM field. | The build takes the highest gust of every published hour from hour 1 to the hour shown, per cell. It **only sees the published hours** (hourly to 48, then every 3 and 6 hours), so a brief peak between two of them is missed and the true maximum can be higher. |
+
+Hours past 137 for QPF and wind come from the 00/06/12/18Z run one hour earlier, like the 6-hour snowfall mean.
+
 Not determined: whether the exceedance fields in the GRIB2 files are the raw or the calibrated variant (the NOAA archive has both).
 
 ## How it works
@@ -40,7 +51,7 @@ Not determined: whether the exceedance fields in the GRIB2 files are the raw or 
 NOAA AWS (NBM core GRIB2)  ->  build.py (GitHub Actions)  ->  data/*.bin + manifest.json  ->  index.html + app.js (browser)
 ```
 
-* `build.py` picks the newest 01/07/13/19Z run whose hour-137 files are out, downloads only the snowfall messages (one HTTP Range request per forecast hour, using the `.idx` files), crops to the Northeast, and stores snowfall as hundredths of an inch (`u16`) and probabilities as whole percent (`u8`). Every frame is its own gzip member, one file per statistic and window (`w1.p50.bin`, `w6.x2.bin`, `w24.mean.bin` ...), with the byte range of each frame in `manifest.json`. A full build is about 100 seconds and 24 MB (84 forecast hours, 126 files).
+* `build.py` picks the newest 01/07/13/19Z run whose hour-137 files are out, downloads only the snowfall, QPF, wind and gust messages (one HTTP Range request per forecast hour, using the `.idx` files), crops to the Northeast, and stores snowfall as hundredths of an inch (`u16`) and probabilities as whole percent (`u8`). Every frame is its own gzip member, one file per statistic and window (`w1.p50.bin`, `w6.x2.bin`, `w24.mean.bin` ...), with the byte range of each frame in `manifest.json`. A full build is about 100 seconds and 50 MB (169 forecast hours, about 135 files; the snowfall, QPF, wind, gust and gust swath files).
 * `app.js` fetches the one file a map needs (and, for the running-total mean, the frames that add up to it), and paints the result on a canvas by sampling the NBM Lambert grid for every screen pixel. Clicking the map reads that one cell's whole distribution with Range requests, so the point panel does not download the map files.
 * `core.js` holds the color ramps, the rules for which windows and statistics exist (`plan`), and the grid math. It is tested in Node.
 
@@ -81,3 +92,4 @@ Tests: `python -m pytest tests/test_nbm.py` and `node --test tests/core.test.js`
 * Northeast US only by default (Northeast, New England, East US crops are built in; the CONUS west and Alaska are not drawn). Percentiles end at hour 137, the 6-hour and running-total means at hour 263.
 * NBM is itself a statistical blend. Percentiles describe NBM's spread of outcomes, not a verified probability for a point.
 * Snowfall is NBM's own (ASNOW) with its snow-to-liquid ratio.
+* QPF, wind, gust and the swath have no percentiles or chances here; wind and gust are stored in whole mph and QPF in hundredths of an inch.

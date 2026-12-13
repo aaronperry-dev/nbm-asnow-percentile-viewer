@@ -9,6 +9,8 @@ What it does
   3. Decodes each message, crops it to the domain, stores it as hundredths of an inch (u16) or whole percent (u8), and packs every frame as its own gzip member.
   3b. Past hour 137 the full-suite runs have no snowfall.  The only field that goes on is the 6-hour mean (to hour 264) in the 00/06/12/18Z run one hour earlier, whose windows cover the
      same clock hours; those frames are stored under this run's hour numbers (its hour minus 1) in the w6.mean file.
+  3c. The same files also give the 1 and 6-hour QPF (q1.mean, q6.mean, hundredths of an inch), the 10 m wind and gust (wind.inst, gust.inst, whole mph) and, from the gust, the running
+     maximum (gswath.inst: the highest gust of any published hour 1..v).  The companion run supplies these past hour 137 too.
   4. Writes one file per statistic and window length ("w24.p50.bin" = every 24-hour frame of the 50th percentile) plus manifest.json, which holds the grid, the file list and each frame's
      end hour and byte range.  A frame's window starts at its end hour minus the window length.
 
@@ -31,7 +33,7 @@ import requests
 
 import nbm
 
-FORMAT = 2
+FORMAT = 3
 RETRIES = 4
 UA = {"User-Agent": "nbm-snowfall-percentile-viewer (github.com/aaronperry-dev)"}
 
@@ -90,7 +92,7 @@ def available_hours(cycle, procs: int = 16):
 
 
 def available_ext(cycle, procs: int = 16):
-    """{frame hour: the 6-hour mean message} past hour 137, from the run one hour before.  Hours the file does not have yet are left out."""
+    """{companion forecast hour: its messages} past hour 137, from the run one hour before: the 6-hour snowfall mean and 6-hour QPF, and the wind and gust.  Hours the file does not have yet are left out."""
     comp = nbm.companion(cycle)
     out = {}
     with ThreadPoolExecutor(procs) as ex, requests.Session() as sess:
@@ -98,7 +100,7 @@ def available_ext(cycle, procs: int = 16):
         for f in as_completed(futs):
             ms = f.result()
             if ms:
-                w = [m for m in nbm.wanted(ms, futs[f]) if m.kind == "mean" and m.length == 6]
+                w = [m for m in nbm.wanted(ms, futs[f]) if (m.var in ("ASNOW", "APCP") and m.kind == "mean" and m.length == 6) or m.var in ("WIND", "GUST")]
                 if w:
                     out[futs[f]] = w
     return dict(sorted(out.items()))
@@ -148,7 +150,12 @@ def fetch_stations(domain_name: str, from_live: str | None = None) -> list:
 
 # ------------------------------------------------------------------------------------------------------ one forecast hour
 def dataset_of(m: nbm.Msg) -> str | None:
-    """Which file a message belongs to ("w24.p90", "w6.mean", "w1.x3": window length, then the statistic), or None when this viewer does not store it."""
+    """Which file a message belongs to ("w24.p90", "w6.mean", "w1.x3": window length, then the statistic; "q6.mean" is the 6-hour QPF, "wind.inst" and "gust.inst" the wind and gust),
+    or None when this viewer does not store it."""
+    if m.var == "APCP":
+        return f"q{m.length}.mean" if m.length in nbm.QLENS else None
+    if m.var in ("WIND", "GUST"):
+        return f"{m.var.lower()}.inst"
     if m.length not in nbm.WLENS:
         return None
     pre = f"w{m.length}"
@@ -161,6 +168,15 @@ def dataset_of(m: nbm.Msg) -> str | None:
         k = min(range(len(thr)), key=lambda q: abs(thr[q] - m.thr_m))
         return f"{pre}.x{k}" if abs(thr[k] - m.thr_m) < 1e-3 else None
     return None
+
+
+def convert(m: nbm.Msg, v: np.ndarray) -> np.ndarray:
+    """A decoded field in the file's units -> what is stored: hundredths of an inch (snowfall, QPF), whole percent, or whole miles per hour."""
+    if m.var == "APCP":
+        return nbm.to_qpf(v)
+    if m.var in ("WIND", "GUST"):
+        return nbm.to_mph(v)
+    return nbm.to_pct(v) if m.kind == "prob" else nbm.to_cin(v)
 
 
 def hour_job(args):
@@ -180,9 +196,9 @@ def hour_job(args):
                     v, info = nbm.decode(raw[lo:hi], win)
                     if m.kind == "pct" and info["pct"] is not None and info["pct"] != m.pct:
                         raise ValueError(f"message says percentile {info['pct']}, index says {m.pct}")
-                    if info["hours"] is not None and info["hours"] != m.length:
+                    if m.var in ("ASNOW", "APCP") and info["hours"] is not None and info["hours"] != m.length:
                         raise ValueError(f"message covers {info['hours']} h, index says {m.length}")
-                    arr = nbm.to_pct(v) if m.kind == "prob" else nbm.to_cin(v)
+                    arr = convert(m, v)
                     out[(dataset_of(m), m.t1 + shift)] = nbm.pack(arr, level)
                 except Exception as e:
                     bad.append((m.n, str(e)))
@@ -190,6 +206,18 @@ def hour_job(args):
 
 
 # ------------------------------------------------------------------------------------------------------ files and manifest
+def add_gust_swath(frames: dict, shape: tuple[int, int], level: int = 6) -> int:
+    """The running maximum of the gust: for every published gust hour v, the highest gust of any published hour 1..v ("gswath.inst").  Only the hours NBM publishes are sampled
+    (hourly to 48, every 3 h to 192, every 6 h after), so a peak between two of them is not seen.  Returns the number of frames made."""
+    hours = sorted(h for (ds, h) in frames if ds == "gust.inst")
+    peak = None
+    for h in hours:
+        g = nbm.unpack(frames[("gust.inst", h)], shape, "u8")
+        peak = g if peak is None else np.maximum(peak, g)
+        frames[("gswath.inst", h)] = nbm.pack(peak, level)
+    return len(hours)
+
+
 def write_datasets(frames: dict, outdir: Path, shape: tuple[int, int]):
     """frames: {(dataset, hour): packed bytes}.  One file per dataset; returns the manifest entries."""
     by = {}
@@ -204,7 +232,8 @@ def write_datasets(frames: dict, outdir: Path, shape: tuple[int, int]):
                 f.write(hs[h])
                 pos += len(hs[h])
                 offsets.append(pos)
-        entries[ds] = dict(file=f"{ds}.bin", dtype="u8" if ".x" in ds else "u16", hours=hours, offsets=offsets)
+        u8 = ".x" in ds or ds.startswith(("wind.", "gust.", "gswath."))
+        entries[ds] = dict(file=f"{ds}.bin", dtype="u8" if u8 else "u16", hours=hours, offsets=offsets)
     return entries
 
 
@@ -308,6 +337,7 @@ def main(argv=None) -> int:
     stations = fetch_stations(a.domain, a.from_live)
     (Path(a.out) / "stations.json").write_text(json.dumps(dict(source="Iowa Environmental Mesonet, active ASOS/AWOS stations", stations=stations), separators=(",", ":")))
     print(f"{len(stations)} stations", flush=True)
+    print(f"{add_gust_swath(frames, shape, a.level)} gust-swath frames", flush=True)
     entries = write_datasets(frames, outdir, shape)
     man = make_manifest(cycle, entries, a.domain, win, lam, missing, hours)
     (Path(a.out) / "manifest.json").write_text(json.dumps(man, separators=(",", ":")))

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>NBM Snowfall Percentile Viewer</title>
-<meta name="description" content="NBM Snowfall Percentile Viewer: the National Blend of Models snowfall percentiles, mean and exceedance probabilities on its 2.5 km grid for the Northeast US, in 1, 3, 6, 12, 24, 48 and 72 hour windows and as a running total.">
+<meta name="description" content="NBM Snowfall Percentile Viewer: the National Blend of Models snowfall percentiles, mean and exceedance probabilities on its 2.5 km grid for the Northeast US, in 1, 6, 24, 48 and 72 hour windows and as a running total, plus NBM QPF, wind speed and wind gust.">
 <meta name="theme-color" content="#1f2a3d">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="leaflet.css?v=__V:leaflet.css__">
@@ -23,9 +23,11 @@
   </header>
 
   <div id="toolbar" role="toolbar" aria-label="Map controls">
-    <label class="ctl"><span class="lab">Statistic</span>
+    <label class="ctl"><span class="lab">Variable</span>
+      <select id="selVar" aria-label="Variable"></select></label>
+    <label class="ctl" id="ctlStat"><span class="lab">Statistic</span>
       <select id="selStat" aria-label="Statistic"></select></label>
-    <label class="ctl"><span class="lab">Accumulation</span>
+    <label class="ctl" id="ctlWin"><span class="lab">Accumulation</span>
       <select id="selWin" aria-label="Accumulation period"></select></label>
     <div class="ctl">
       <span class="lab">&nbsp;</span>

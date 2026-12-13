@@ -1,5 +1,5 @@
 /* NBM Snowfall Percentile Viewer.
- * Reads data/manifest.json and the per-statistic files written by build.py, builds any window the NBM does not publish by adding frames, and paints the result on a Leaflet map
+ * Reads data/manifest.json and the per-statistic files written by build.py, builds any window the NBM does not publish by adding frames (the snowfall running total, QPF past 6 hours), and paints the result on a Leaflet map
  * through a canvas that samples the NBM Lambert grid for every screen pixel (no resampling: a cell is drawn as the cell NBM computed).
  */
 'use strict';
@@ -18,10 +18,11 @@ if (!window.BM) {          // basemap.js missing (stale cache): the snowfall mus
 }
 
 const S = {
-  man: null, ix: null, G: null, stat: { t: 'pct', p: 50 }, win: '24', v: 24, valid: [], opacity: 0.85, smooth: false, theme: 'light',
+  man: null, ix: null, G: null, varKey: 'snow', snowStat: { t: 'pct', p: 50 }, snowWin: '24', stat: { t: 'pct', p: 50 }, win: '24', v: 24, valid: [], opacity: 0.85, smooth: false, theme: 'light',
   states: true, counties: false, labels: true, shore: true, scale: true, stations: true, stn: [], playing: false, cur: null, seq: 0, point: null, T0: null,
 };
-const LUTS = { snow: C.makeLut('snow'), prob: C.makeLut('prob') };
+const LUTS = { snow: C.makeLut('snow'), qpf: C.makeLut('qpf'), wind: C.makeLut('wind'), gust: C.makeLut('gust'), prob: C.makeLut('prob') };
+const VARS = C.VARS, isSnow = () => S.varKey === 'snow', isInst = () => S.win === 'inst', isMax = () => S.win === 'max', isWind = (k) => k === 'wind' || k === 'gust';
 let map, wx, scaleCtl = null;
 
 // ================================================================================== data store
@@ -79,17 +80,29 @@ async function compose(plan, whole = true) {
 const WIN = C.WIN_BY;
 const winLabel = (w) => WIN[w].label.replace(/s$/, '').replace(' Hour', '-Hour');          // "24-Hour", "Running Total"
 /** "24-Hour" or "72-Hour Running Total": the accumulation period at the current time step. */
-const period = () => (S.win === 'run' ? `${windowSpan(S.v).len}-Hour Running Total` : winLabel(S.win));
-function productTitle() { return `${period()} Snowfall: ${C.statLabel(S.stat)}`; }
-function kindOf() { return S.stat.t === 'prob' ? 'prob' : 'snow'; }
+const period = () => (isInst() || isMax() ? '' : S.win === 'run' ? `${windowSpan(S.v).len}-Hour Running Total` : winLabel(S.win));
+/** "24-Hour Snowfall: 90th Percentile", "24-Hour QPF", "Wind Gust".  QPF, wind and gust are a single NBM field each, so the title has no statistic. */
+function productTitle() {
+  if (S.varKey === 'qpf') return `${period()} QPF`;
+  if (S.varKey !== 'snow') return VARS[S.varKey].label;
+  return `${period()} Snowfall: ${C.statLabel(S.stat)}`;
+}
+function kindOf() { return isSnow() ? (S.stat.t === 'prob' ? 'prob' : 'snow') : VARS[S.varKey].kind; }
 const tzFmt = (opts) => new Intl.DateTimeFormat(undefined, opts);
 const fmtDay = tzFmt({ weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', timeZoneName: 'short' });
 const fmtShort = tzFmt({ weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric' });
 const at = (h) => new Date(S.T0.getTime() + h * 3600e3);
 const z = (d) => String(d.getUTCHours()).padStart(2, '0') + 'Z';
 function windowSpan(v) {
-  const len = S.win === 'run' ? v - C.RUN_START : WIN[S.win].len;
-  return { from: v - len, to: v, len };
+  const sp = C.span(S.varKey, S.win, v);
+  return { from: sp.from, to: v, len: sp.len };
+}
+/** The valid time or accumulation span of the map on screen: "24-hour accumulation: Sat, Dec 12, 7 AM (12Z) to ...", or "Valid: Sat, Dec 12, 7 AM (12Z)" for wind and gust. */
+function spanHtml(v) {
+  const sp = windowSpan(v), a = at(sp.from), b = at(v);
+  if (isInst()) return `<b>Valid</b>: ${fmtShort.format(b)} (${z(b)})`;
+  if (isMax()) return `<b>Highest gust</b>: ${fmtShort.format(a)} (${z(a)}) to ${fmtShort.format(b)} (${z(b)})`;
+  return `<b>${sp.len}-hour ${S.win === 'run' ? 'running total' : 'accumulation'}</b>: ${fmtShort.format(a)} (${z(a)}) to ${fmtShort.format(b)} (${z(b)})`;
 }
 /** "4 × 6-hour", "1 × 24-hour + 4 × 6-hour": the published windows a built window adds up. */
 function pieces(plan) {
@@ -98,18 +111,20 @@ function pieces(plan) {
   return Object.keys(c).map(Number).sort((a, b) => b - a).map((L) => `${c[L]} × ${L}-hour`).join(' + ');
 }
 function derivation(plan) {
-  if (!plan || plan.native || S.stat.t !== 'mean') return null;
+  if (!plan || plan.native || S.stat.t !== 'mean' || isInst() || isMax()) return null;
   const what = pieces(plan);
+  if (S.varKey === 'qpf') return { badge: false, short: `Sum of NBM QPF: ${what}`, long: `NBM publishes QPF only for 1 and 6-hour windows, so this is built by adding them (${what}). ${S.win === 'run' ? 'The total starts at the run time and never decreases.' : ''}` };
   return { badge: false, short: `Sum of NBM means: ${what}`, long: `Built by adding NBM's 6-hour mean fields (${what}) from the run start, so the total never decreases. NBM's own 24, 48 and 72-hour means can differ from this sum later in the run.` };
 }
 
 // ================================================================================== legend
 function legend(plan, vmax) {
-  const kind = kindOf(), cls = C.legendClasses(kind), unit = kind === 'snow' ? 'Inches' : 'Percent', d = derivation(plan);
+  const kind = kindOf(), cls = C.legendClasses(kind), unit = kind === 'prob' ? 'Percent' : isSnow() ? 'Inches' : VARS[S.varKey].unit, d = derivation(plan);
   const lab = (c) => String(c.lo);
   const bar = cls.map((c, k) => `<div class="cell"><i style="background:${c.color}"></i><span>${lab(c)}${k === cls.length - 1 ? '+' : ''}</span></div>`).join('');
-  const mx = vmax == null ? '' : kind === 'snow' ? (vmax < 10 ? ' · None At 0.1 In Or More' : ` · Domain Max: ${(vmax / 100).toFixed(1)} In`) : (vmax < 5 ? ' · Under 5% Everywhere' : ` · Domain Max: ${vmax}%`);
-  $('#legend').innerHTML = `<div class="lt">${productTitle()}</div><div class="ls">${unit}${mx}</div><div class="bar">${bar}</div>` +
+  const mx = vmax == null ? '' : kind === 'snow' ? (vmax < 10 ? ' · None At 0.1 In Or More' : ` · Domain Max: ${(vmax / 100).toFixed(1)} In`) : kind === 'qpf' ? (vmax < 1 ? ' · None At 0.01 In Or More' : ` · Domain Max: ${(vmax / 100).toFixed(2)} In`)
+    : isWind(kind) ? ` · Domain Max: ${vmax} Mph` : (vmax < 5 ? ' · Under 5% Everywhere' : ` · Domain Max: ${vmax}%`);
+  $('#legend').innerHTML = `<div class="lt">${productTitle()}</div><div class="ls">${unit}${mx}</div><div class="bar${cls.length > 14 ? ' dense' : ''}">${bar}</div>` +
     (d ? `<div class="note">${d.short}</div>` : '');
 }
 
@@ -182,7 +197,7 @@ function render() {
 /** The NBM value at the grid cell nearest each active ASOS/AWOS station (the list comes from the build), drawn as a dot and a number without the station name.  Redrawn with the map, so it follows the statistic, window and hour. */
 const stnCanvas = document.createElement('canvas');
 let stnShown = [];          // [{ st, x, y }]: the stations that have room on the current view, in map-container pixels
-function stnText(v, kind) { return kind === 'prob' ? v + '%' : v === 0 ? '0' : v < 10 ? 'T' : (v / 100).toFixed(1); }
+function stnText(v, kind) { return kind === 'prob' ? v + '%' : isWind(kind) ? String(v) : kind === 'qpf' ? (v === 0 ? '0' : (v / 100).toFixed(2)) : v === 0 ? '0' : v < 10 ? 'T' : (v / 100).toFixed(1); }
 /** Pick the stations that fit, in list order, clear of the place names already on the map ("taken", container pixels).  The room each needs does not depend on its value, so this only
  *  changes with the view.  The basemap calls it between the big cities and the small towns, so the small towns are placed around the stations; it returns the boxes it used. */
 function placeStations(taken) {
@@ -237,6 +252,13 @@ function toast(msg, ms = 4200) {
 }
 /** Make (stat, win, v) a combination that exists, with the least surprise: change the statistic only when this window has no such field. */
 function settle(stat, win, v) {
+  if (!isSnow()) {          // QPF, wind and gust are one field each: no statistic to choose
+    const V = VARS[S.varKey];
+    stat = { t: 'mean' }; if (!V.wins.includes(win)) win = V.wins.includes('6') ? '6' : V.wins[0];
+    const list = C.validHours(S.ix, stat, win, maxHour(), S.varKey);
+    return { stat, win, v: C.nearest(list, v), list };
+  }
+  if (!VARS.snow.wins.includes(win)) win = '24';
   const spec = WIN[win];
   if (stat.t === 'prob') {
     const list = S.ix.thr[spec.len] || [];
@@ -254,12 +276,13 @@ function settle(stat, win, v) {
 }
 async function select(stat, win, v, opts = {}) {
   const s = settle(stat, win, v);
-  S.stat = s.stat; S.win = win; S.v = s.v; S.valid = s.list;
+  S.stat = s.stat; S.win = s.win; S.v = s.v; S.valid = s.list;
+  if (isSnow()) { S.snowStat = s.stat; S.snowWin = s.win; }
   syncControls();
   await show(opts);
 }
 async function show(opts = {}) {
-  const seq = ++S.seq, plan = C.plan(S.ix, S.stat, S.win, S.v);
+  const seq = ++S.seq, plan = C.plan(S.ix, S.stat, S.win, S.v, S.varKey);
   if (!plan) return;
   $('#loading').style.display = 'block';
   try {
@@ -280,18 +303,19 @@ async function show(opts = {}) {
 function preload(plan) {
   const i = S.valid.indexOf(S.v), nx = S.valid[i + 1];
   if (nx == null) return;
-  const p2 = C.plan(S.ix, S.stat, S.win, nx);
+  const p2 = C.plan(S.ix, S.stat, S.win, nx, S.varKey);
   if (p2) p2.parts.forEach((p) => Store.frame(p.ds, p.h).catch(() => {}));
 }
 function timeLabel() {
-  const v = S.v, sp = windowSpan(v), end = at(v), start = at(sp.from);
+  const v = S.v, end = at(v);
   $('#tlHour').textContent = `Hour ${v} · ${fmtDay.format(end)}`;
-  $('#tlValid').innerHTML = `<b>${sp.len}-hour ${S.win === 'run' ? 'running total' : 'accumulation'}</b>: ${fmtShort.format(start)} (${z(start)}) to ${fmtShort.format(end)} (${z(end)})`;
+  $('#tlValid').innerHTML = spanHtml(v);
   const sl = $('#slider'); sl.max = Math.max(0, S.valid.length - 1); sl.value = Math.max(0, S.valid.indexOf(S.v));
 }
 
 // ================================================================================== controls
 function buildStatMenu() {
+  if (!isSnow()) return;
   const sel = $('#selStat'), spec = WIN[S.win], thr = spec.prob ? (S.ix.thr[spec.len] || []) : [];
   let h = `<optgroup label="Mean"><option value="mean">Mean (expected snowfall)</option></optgroup><optgroup label="Percentile">`;
   for (const p of C.PCTS) h += `<option value="p${String(p).padStart(2, '0')}">${C.ordinal(p)} percentile</option>`;
@@ -301,8 +325,12 @@ function buildStatMenu() {
   sel.innerHTML = h + '</optgroup>';
 }
 function syncControls() {
+  const V = VARS[S.varKey];
+  $('#selVar').value = S.varKey;
+  $('#selWin').innerHTML = V.wins.map((k) => `<option value="${k}">${WIN[k].label}</option>`).join('');
+  $('#ctlStat').hidden = !isSnow(); $('#ctlWin').hidden = V.wins.length < 2;          // one field, one time step: nothing to choose
   buildStatMenu();
-  $('#selStat').value = C.statKey(S.stat);
+  if (isSnow()) $('#selStat').value = C.statKey(S.stat);
   $('#selWin').value = S.win;
   const sl = $('#slider'); sl.max = Math.max(0, S.valid.length - 1); sl.value = Math.max(0, S.valid.indexOf(S.v));
 }
@@ -325,6 +353,10 @@ function pop(id, on) {
 function wire() {
   $('#selStat').addEventListener('change', (e) => select(C.parseStat(e.target.value), S.win, S.v));
   $('#selWin').addEventListener('change', (e) => select(S.stat, e.target.value, S.v));
+  $('#selVar').addEventListener('change', (e) => {          // back to snowfall: the statistic and period it had
+    S.varKey = e.target.value;
+    if (isSnow()) select(S.snowStat, S.snowWin, S.v); else select({ t: 'mean' }, S.win, S.v);
+  });
   $('#slider').addEventListener('input', (e) => { S.v = S.valid[+e.target.value]; show(); });
   $('#btnPrev').addEventListener('click', () => step(-1));
   $('#btnNext').addEventListener('click', () => step(1));
@@ -374,7 +406,7 @@ function saveHash() {
   saveHash.t = setTimeout(() => {
     if (!map || !S.man) return;
     const c = map.getCenter(), ov = (S.states ? 's' : '') + (S.counties ? 'c' : '') + (S.labels ? 'n' : '') + (S.shore ? '' : 'x') + (S.scale ? 'k' : '') + (S.stations ? 't' : '');
-    const h = `s=${C.statKey(S.stat)}&w=${S.win}&h=${S.v}&o=${Math.round(S.opacity * 100)}&sm=${S.smooth ? 1 : 0}&ov=${ov}&d=${S.theme === 'dark' ? 1 : 0}&view=${c.lat.toFixed(3)},${c.lng.toFixed(3)},${map.getZoom()}`;
+    const h = `e=${S.varKey}&s=${C.statKey(S.stat)}&w=${S.win}&h=${S.v}&o=${Math.round(S.opacity * 100)}&sm=${S.smooth ? 1 : 0}&ov=${ov}&d=${S.theme === 'dark' ? 1 : 0}&view=${c.lat.toFixed(3)},${c.lng.toFixed(3)},${map.getZoom()}`;
     try { history.replaceState(null, '', '#' + h); } catch (e) { /* sandboxed frame */ }
   }, 250);
 }
@@ -392,6 +424,8 @@ function cellAt(lat, lon) {
 }
 function fmtVal(v, kind) {
   if (kind === 'prob') return v + '%';
+  if (isWind(kind)) return v + ' mph';
+  if (kind === 'qpf') return v === 0 ? '0 in' : (v / 100).toFixed(2) + ' in';
   if (v === 0) return '0 in';
   return v < 10 ? 'Under 0.1 in' : (v / 100).toFixed(1) + ' in';
 }
@@ -401,7 +435,7 @@ function refreshTip() {
   const idx = cellAt(hoverLL.lat, hoverLL.lng);
   if (idx < 0) { tip.style.display = 'none'; return; }
   const v = S.cur.vals[idx];
-  tip.innerHTML = `<b>${fmtVal(v, S.cur.kind)}</b><small>${C.statLabel(S.stat)} · ${period()}</small>`;
+  tip.innerHTML = `<b>${fmtVal(v, S.cur.kind)}</b><small>${isSnow() ? `${C.statLabel(S.stat)} · ${period()}` : productTitle()}</small>`;
   tip.style.display = 'block';
   const w = $('#mapwrap').getBoundingClientRect(), m = $('#map').getBoundingClientRect(), x = hoverPt.x + (m.left - w.left) + 14, y = hoverPt.y + (m.top - w.top) + 14;
   const tw = tip.offsetWidth, th = tip.offsetHeight;
@@ -411,10 +445,15 @@ async function drawPoint() {
   const p = S.point; if (!p) return;
   const panel = $('#point'), body = $('#pointBody'), seq = S.seq, v = S.v, win = S.win;
   panel.hidden = false;
-  $('#pointTitle').textContent = `${period()} · ${p.lat.toFixed(2)}°N, ${Math.abs(p.lng).toFixed(2)}°W`;
+  $('#pointTitle').textContent = `${isSnow() ? period() : productTitle()} · ${p.lat.toFixed(2)}°N, ${Math.abs(p.lng).toFixed(2)}°W`;
+  if (!isSnow()) {          // one value, from the map on screen
+    const val = S.cur && S.cur.vals ? S.cur.vals[p.idx] : null;
+    body.innerHTML = val == null ? '' : `<div class="pr"><span><b>${fmtVal(val, S.cur.kind)}</b></span></div><div class="sub" style="margin-top:4px">${spanHtml(v)}</div>`;
+    return;
+  }
   body.innerHTML = '<span class="sub">Loading the distribution&hellip;</span>';
   const read = async (stat) => {
-    const pl = C.plan(S.ix, stat, win, v); if (!pl) return null;
+    const pl = C.plan(S.ix, stat, win, v, 'snow'); if (!pl) return null;
     const fr = await Promise.all(pl.parts.map((q) => Store.frame(q.ds, q.h, false)));
     let s = 0; for (const f of fr) s += f[p.idx];
     return { v: s, native: pl.native };
@@ -432,7 +471,7 @@ async function drawPoint() {
     if (prob && prob.every(Boolean)) {
       html += `<div class="pr">${thrs.map((t, k) => `<span>≥${C.fmtIn(t)} in: <b>${prob[k].v}%</b></span>`).join('')}</div>`;
     }
-    html += `<div class="sub" style="margin-top:4px">${windowSpan(v).len}-hour ${S.win === 'run' ? 'running total' : 'accumulation'}: ${fmtShort.format(at(windowSpan(v).from))} (${z(at(windowSpan(v).from))}) to ${fmtShort.format(at(v))} (${z(at(v))})</div>`;
+    html += `<div class="sub" style="margin-top:4px">${spanHtml(v)}</div>`;
     body.innerHTML = html;
   } catch (e) { console.error(e); if (seq === S.seq || true) body.innerHTML = '<span class="sub">Could not read the distribution here.</span>'; }
 }
@@ -459,6 +498,14 @@ function aboutHtml() {
   if (!S.man) return '';
   const st = S.stat, w = S.win, plan = S.cur && S.cur.plan, d = derivation(plan), run = at(0);
   let h = `<p><b>${productTitle()}</b>, NBM run ${z(run)} ${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(run)}.</p>`;
+  if (!isSnow()) {
+    const last = (ds) => Math.max(...(S.ix.sets[ds] || [0]));
+    if (S.varKey === 'qpf') h += `<p>NBM's liquid precipitation (QPF) forecast: the water content of rain, snow and ice. NBM publishes it as one forecast field, with no percentiles, for 1-hour windows (every hour to hour ${last('q1.mean')}) and 6-hour windows (to hour ${last('q6.mean')}). ${d ? d.long : 'This is a published NBM field, drawn cell for cell.'}</p>`;
+    else if (S.varKey === 'gswath') h += `<p>The highest NBM 10 m wind gust forecast at any valid hour from hour 1 up to the hour shown, in each grid cell (a swath: where the strongest gusts are expected to occur at some point). It only looks at the hours NBM publishes (hourly to hour 48, then every 3 hours, every 6 late in the run), so a brief peak between two of those hours is not included and the true maximum can be higher. It never decreases as the hour advances. It is a model forecast, not an observation.</p>`;
+    else h += `<p>NBM's ${S.varKey === 'gust' ? 'wind gust' : 'wind speed'} forecast at 10 m (33 ft) above the ground, valid at the hour shown: one forecast field with no percentiles, hourly to hour 48, then every 3 hours (every 6 late in the run) to hour ${last('wind.inst')}. ${S.varKey === 'gust' ? 'Gust is the peak short-lived speed, not the sustained wind.' : 'Wind speed is the sustained speed, not the gust.'} It is a model forecast, not an observation.</p>`;
+    h += `<h4>Data</h4><p>${SOURCE}. Run ${z(at(0))}. Built ${new Date(S.man.generated).toLocaleString()}.</p>`;
+    return h;
+  }
   if (st.t === 'mean') h += '<p>The <b>mean</b> is the probability-weighted average snowfall: the single best number if you could only have one, and the one statistic published for every window.</p>';
   else if (st.t === 'pct') h += `<p>The <b>${C.ordinal(st.p)} percentile</b> is the snowfall that NBM expects to be exceeded ${100 - st.p}% of the time. ${st.p < 50 ? 'Low percentiles are the "it could turn out less" cases.' : st.p > 50 ? 'High percentiles are the "it could turn out more" cases, the ones to plan a worst reasonable case around.' : 'The median is the middle outcome: half the blend\'s outcomes are above it, half below.'}</p>`;
   else h += '<p>The <b>chance of at least</b> map is NBM\'s own probability that the window\'s snowfall reaches the amount, as published.</p>';
@@ -469,11 +516,12 @@ function aboutHtml() {
   return h;
 }
 function helpHtml() {
-  return `<p><b>What this is.</b> The National Blend of Models (NBM) snowfall forecast, shown the way NBM publishes it: not one number per grid cell, but a range of outcomes (15 percentiles from 1st to 99th, the mean, and the chance of reaching set amounts).</p>
+  return `<p><b>What this is.</b> The National Blend of Models (NBM) snowfall forecast, shown the way NBM publishes it: not one number per grid cell, but a range of outcomes (15 percentiles from 1st to 99th, the mean, and the chance of reaching set amounts). The Variable menu also draws NBM's liquid precipitation (QPF), wind speed and wind gust.</p>
+<h4>QPF, Wind Speed And Wind Gust</h4><ul><li><b>QPF</b> is published as a single forecast field (no percentiles or chances) for 1-hour windows, every hour, and 6-hour windows. The 1 and 6-hour maps are those fields as published. <b>24, 48 and 72-hour QPF and the Running Total are sums of 6-hour windows</b> (the Running Total starts with the 1-hour windows of hours 1 to 5, so it begins at the run time), because NBM does not publish longer QPF windows. The legend says how many pieces were added.</li><li><b>Wind speed and gust</b> are the values at the valid hour at 10 m (33 ft), in miles per hour: every hour to hour 48, then every 3 hours, then every 6. They have no accumulation period.</li><li><b>Running Max Wind Gust</b> is the highest gust forecast at any published valid hour from hour 1 to the hour shown, in each grid cell. It never decreases. Only the published hours are sampled (hourly to 48, then every 3 or 6 hours), so a brief peak between them is missed and the real maximum can be higher.</li></ul>
 <h4>Accumulation Periods</h4><ul><li><b>1, 6, 24, 48 and 72 Hours</b> are NBM's own fields, drawn as published: 15 percentiles, the mean and the chance of at least set amounts. Nothing is added up or filled in, so the slider only lands on hours where NBM publishes that window.</li><li><b>Running Total</b> starts at the first window (one hour before the run time) and adds NBM's 6-hour mean fields, so it never decreases. Its percentiles are NBM's own and exist only at hours 5, 23, 47 and 71.</li></ul>
-<h4>Using the map</h4><ul><li>Click the map for the distribution of outcomes at that point.</li><li>Left and right arrow keys step the hour, space plays. The slider only lands on hours where the window exists.</li><li>PNG saves the view with title, legend and credit.</li></ul>
-<h4>Station Values</h4><p>The number beside each dot is the NBM value at the grid cell nearest an active ASOS or AWOS station, for the statistic, period and hour on screen. It is a forecast grid value, not an observation or a station-adjusted forecast. T means under 0.1 in. Crowded labels are skipped and appear as you zoom in. Turn them off under Layers.</p>
-<h4>Colors</h4><p>Snowfall uses the NWS Boston/Taunton total snowfall legend (the same as the RRFS+HRRR Winter Weather Blender Tool). Chance maps use the blue-purple ramp, drawn from 5%.</p>
+<h4>Using the map</h4><ul><li>Click the map for the distribution of outcomes at that point (snowfall) or the value there (QPF, wind, gust).</li><li>Left and right arrow keys step the hour, space plays. The slider only lands on hours where the window exists.</li><li>PNG saves the view with title, legend and credit.</li></ul>
+<h4>Station Values</h4><p>The number beside each dot is the NBM value at the grid cell nearest an active ASOS or AWOS station, for the statistic, period and hour on screen. It is a forecast grid value, not an observation or a station-adjusted forecast. For snowfall, T means under 0.1 in. Crowded labels are skipped and appear as you zoom in. Turn them off under Layers.</p>
+<h4>Colors</h4><p>Snowfall uses the NWS Boston/Taunton total snowfall legend (the same as the RRFS+HRRR Winter Weather Blender Tool). Chance maps use the blue-purple ramp, drawn from 5%. QPF uses the NWS Boston/Taunton total precipitation legend, drawn from 0.01 in. Wind speed uses the 11-class wind legend (5 to 70 mph, nothing drawn below 5 mph). Wind gust and the running max gust use the 17-class NWS Portland/Gray maximum wind gust legend (0 to 150 mph). Wind speed and gust have different legends, so read the legend, not the color alone.</p>
 <p class="fine">${SOURCE}. ${CREDIT}.</p>`;
 }
 
@@ -490,30 +538,31 @@ async function exportPng() {
   put(wx.raster, S.opacity);
   map.getPane('bnd').querySelectorAll('canvas').forEach((c) => put(c));
   if (S.stations) map.getPane('stn').querySelectorAll('canvas').forEach((c) => put(c));
-  const { from, to, len } = windowSpan(S.v), a = at(from), b = at(to);
-  const title = productTitle(), sub = `${fmtDay.format(a)} (${z(a)}) to ${fmtDay.format(b)} (${z(b)}) · NBM ${z(at(0))} ${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(at(0))} Run`;
-  ctx.font = `700 17px ${fam}`; const tw = Math.max(ctx.measureText(title).width, (ctx.font = `13px ${fam}`, ctx.measureText(sub).width));
-  const bx = 10, by = 10, bw = Math.min(W - 20, tw + 24), bh = derivation(S.cur.plan) ? 70 : 52;
-  ctx.fillStyle = panel; ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 8); ctx.fill();
-  ctx.fillStyle = ink; ctx.font = `700 17px ${fam}`; ctx.fillText(title, bx + 12, by + 23);
-  ctx.fillStyle = mute; ctx.font = `13px ${fam}`; ctx.fillText(sub, bx + 12, by + 43);
+  const { from, to } = windowSpan(S.v), a = at(from), b = at(to);
+  const title = productTitle(), sub = `${isInst() ? 'Valid ' + fmtDay.format(b) + ' (' + z(b) + ')' : isMax() ? `Highest Gust ${fmtDay.format(a)} (${z(a)}) to ${fmtDay.format(b)} (${z(b)})` : `${fmtDay.format(a)} (${z(a)}) to ${fmtDay.format(b)} (${z(b)})`} · NBM ${z(at(0))} ${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(at(0))} Run`;
   const d = derivation(S.cur.plan);
-  if (d) { ctx.fillStyle = mute; ctx.font = `12px ${fam}`; ctx.fillText(d.short, bx + 12, by + 62); }
+  ctx.font = `700 17px ${fam}`; const w1 = ctx.measureText(title).width; ctx.font = `13px ${fam}`; const w2 = ctx.measureText(sub).width; ctx.font = `12px ${fam}`; const w3 = d ? ctx.measureText(d.short).width : 0;
+  const k = Math.min(1, (W - 44) / Math.max(w1, w2, w3));          // a long line is made smaller so it stays inside the box on a narrow screen
+  const bx = 10, by = 10, bw = Math.min(W - 20, Math.max(w1, w2, w3) * k + 24), bh = d ? 70 : 52;
+  ctx.fillStyle = panel; ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 8); ctx.fill();
+  ctx.fillStyle = ink; ctx.font = `700 ${17 * k}px ${fam}`; ctx.fillText(title, bx + 12, by + 23);
+  ctx.fillStyle = mute; ctx.font = `${13 * k}px ${fam}`; ctx.fillText(sub, bx + 12, by + 43);
+  if (d) { ctx.fillStyle = mute; ctx.font = `${12 * k}px ${fam}`; ctx.fillText(d.short, bx + 12, by + 62); }
   // legend
-  const kind = S.cur.kind, cls = C.legendClasses(kind), cw = 36, lh = 12, lx = 10, ly = H - 62, lw = cls.length * cw + 20;
+  const kind = S.cur.kind, cls = C.legendClasses(kind), cw = Math.min(36, (W - 60) / cls.length), lh = 12, lx = 10, ly = W < 700 ? H - 112 : H - 62, lw = cls.length * cw + 20;
   ctx.fillStyle = panel; ctx.beginPath(); ctx.roundRect(lx, ly - 30, lw, 62, 8); ctx.fill();
-  ctx.fillStyle = ink; ctx.font = `600 12px ${fam}`; ctx.fillText(kind === 'snow' ? 'Snowfall (Inches)' : 'Chance (Percent)', lx + 10, ly - 13);
+  ctx.fillStyle = ink; ctx.font = `600 12px ${fam}`; ctx.fillText(kind === 'snow' ? 'Snowfall (Inches)' : kind === 'qpf' ? 'QPF (Inches)' : isWind(kind) ? `${VARS[S.varKey].label} (Mph)` : 'Chance (Percent)', lx + 10, ly - 13);
   cls.forEach((c, k) => { ctx.fillStyle = c.color; ctx.fillRect(lx + 10 + k * cw, ly - 4, cw, lh); });
   ctx.fillStyle = ink; ctx.font = `11px ${fam}`; ctx.textAlign = 'center';
-  cls.forEach((c, k) => ctx.fillText((kind === 'snow' ? c.lo : c.lo + '%') + (k === cls.length - 1 ? '+' : ''), lx + 10 + k * cw, ly + 22));
+  cls.forEach((c, k) => cw >= 26 || k % 2 === 0 ? ctx.fillText((kind === 'prob' ? c.lo + '%' : c.lo) + (k === cls.length - 1 ? '+' : ''), lx + 10 + k * cw, ly + 22) : 0);          // a phone-width picture labels every other class of a long legend
   ctx.textAlign = 'left';
   // credit
-  ctx.font = `12px ${fam}`; const cr = [SOURCE, CREDIT], cwid = Math.max(...cr.map((t) => ctx.measureText(t).width));
+  ctx.font = `12px ${fam}`; const cr = [SOURCE, CREDIT], cwid0 = Math.max(...cr.map((t) => ctx.measureText(t).width)), ck = Math.min(1, (W - 40) / cwid0); ctx.font = `${12 * ck}px ${fam}`; const cwid = cwid0 * ck;
   ctx.fillStyle = panel; ctx.beginPath(); ctx.roundRect(W - cwid - 28, H - 48, cwid + 18, 40, 6); ctx.fill();
   ctx.fillStyle = mute; cr.forEach((t, k) => ctx.fillText(t, W - cwid - 19, H - 30 + k * 16));
   out.toBlob((blob) => {
     const a2 = document.createElement('a'); a2.href = URL.createObjectURL(blob);
-    a2.download = `nbm-snowfall-${C.statKey(S.stat)}-${S.win}-f${String(S.v).padStart(3, '0')}.png`; document.body.appendChild(a2); a2.click(); a2.remove();
+    a2.download = `nbm-${isSnow() ? 'snowfall-' + C.statKey(S.stat) + '-' + S.win : S.varKey + (isInst() || isMax() ? '' : '-' + S.win)}-f${String(S.v).padStart(3, '0')}.png`; document.body.appendChild(a2); a2.click(); a2.remove();
     setTimeout(() => URL.revokeObjectURL(a2.href), 4000);
   }, 'image/png');
 }
@@ -561,7 +610,7 @@ async function boot() {
   setScale(S.scale);
   $('#helpBody').innerHTML = helpHtml();
   wire();
-  $('#selWin').innerHTML = C.WINDOWS.map((w) => `<option value="${w.key}">${w.label}</option>`).join('');
+  $('#selVar').innerHTML = Object.values(VARS).map((x) => `<option value="${x.key}">${x.label}</option>`).join('');
 
   let man;
   try {
@@ -574,7 +623,9 @@ async function boot() {
   try { const rs = await fetch(DATA + 'stations.json?g=' + encodeURIComponent(man.generated)); if (rs.ok) { S.stn = (await rs.json()).stations.map((q) => ({ id: q[0], name: q[1], lat: q[2], lon: q[3] })); BM.redraw(); } } catch (e) { /* no station labels */ }
   const lastH = Math.max(...man.run.hours);
   $('#runinfo').textContent = `NBM ${z(S.T0)} ${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(S.T0)} Run · To Hour ${lastH} · Built ${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(man.generated))}`;
+  if (VARS[h.e]) S.varKey = h.e;
   const stat = C.parseStat(h.s) || S.stat, win = C.WIN_BY[h.w] ? h.w : S.win, v = h.h ? +h.h : 24;
+  if (isSnow()) { S.snowStat = stat; S.snowWin = win; }
   await select(stat, win, v);
 }
 boot();

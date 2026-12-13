@@ -27,6 +27,7 @@ button { cursor: pointer; }
 
 #toolbar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--line); flex: none; }
 .ctl { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ctl[hidden] { display: none; }
 .lab { font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--mute); }
 .spacer { flex: 1; }
 select, .dd { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 5px 9px; min-height: 32px; }
@@ -129,3 +130,4 @@ body.dark #map { background: #0d1721; }
   .leaflet-bottom.leaflet-right, .leaflet-bottom.leaflet-left { margin-bottom: 108px; }
   select { max-width: 160px; }
 }
+@media (max-width: 600px) { .bar.dense .cell:nth-child(even) span { visibility: hidden; } }          /* the 17-class gust legend: label every other class on a phone so the numbers do not run together */

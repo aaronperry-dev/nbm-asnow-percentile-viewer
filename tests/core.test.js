@@ -151,3 +151,48 @@ test('past hour 137 only the 6-hour mean and the running-total mean continue', (
   assert.equal(C.validHours(i2, P90, '6').slice(-1)[0], 137);
   assert.equal(C.validHours(i2, MEAN, '24').slice(-1)[0], 137);       // windows of 24 h and longer are not built from 6-hour fields
 });
+
+// ------------------------------------------------------------------ QPF, wind, gust and the gust swath
+const hq = JSON.parse(JSON.stringify(hours));
+const addDs = (name, hs) => { hq.datasets[name] = { file: name + '.bin', dtype: 'u16', hours: hs, offsets: [0] }; };
+addDs('q1.mean', range(1, 140)); addDs('q6.mean', range(11, 137, 6).concat(range(143, 263, 6)));
+addDs('wind.inst', range(1, 48).concat(range(50, 140, 3))); addDs('gust.inst', range(1, 48).concat(range(50, 140, 3))); addDs('gswath.inst', range(1, 48).concat(range(50, 140, 3)));
+const iq = C.index(hq);
+
+test('legends: QPF 15 NWS Boston/Taunton classes, wind 11 classes, gust and swath 17 NWS Portland/Gray classes', () => {
+  assert.deepEqual(C.QPF_BREAKS, [0.01, 0.1, 0.25, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 10, 15, 20, 30]);
+  assert.equal(C.QPF_RAMP.length, 15); assert.equal(C.WIND_RAMP.length, 11); assert.equal(C.GUST_RAMP.length, 17);
+  assert.deepEqual(C.GUST_BREAKS, [0, 6, 11, 16, 21, 26, 31, 36, 41, 46, 51, 61, 71, 81, 101, 121, 141]);
+  const w = C.makeLut('wind'), g = C.makeLut('gust'), q = C.makeLut('qpf');
+  assert.equal(w[4], 0); assert.equal(hexOf(unpackPx(w[5])), C.WIND_RAMP[0]);             // under 5 mph nothing is drawn
+  assert.equal(hexOf(unpackPx(g[0])), C.GUST_RAMP[0]); assert.equal(hexOf(unpackPx(g[150])), C.GUST_RAMP[16]);     // 0 mph is drawn on the gust legend
+  assert.equal(q[0], 0); assert.equal(hexOf(unpackPx(q[1])), C.QPF_RAMP[0]);               // 0.01 in is the first class
+  assert.equal(hexOf(unpackPx(q[3000])), C.QPF_RAMP[14]);
+  assert.deepEqual(C.legendClasses('gust').map((c) => c.color), C.GUST_RAMP);
+});
+
+test('QPF: 1 and 6-hour windows are published, longer ones and the running total are sums of 6-hour windows', () => {
+  let p = C.plan(iq, MEAN, '6', 47, 'qpf');
+  assert.deepEqual(p.parts.map((x) => [x.ds, x.h]), [['q6.mean', 47]]); assert.equal(p.native, true);
+  p = C.plan(iq, MEAN, '24', 53, 'qpf');
+  assert.deepEqual(p.parts.map((x) => [x.ds, x.h]), [['q6.mean', 35], ['q6.mean', 41], ['q6.mean', 47], ['q6.mean', 53]]); assert.equal(p.native, false);
+  assert.equal(C.plan(iq, MEAN, '24', 23, 'qpf'), null);                                    // no window of 24 hours ends before hour 29
+  p = C.plan(iq, MEAN, 'run', 77, 'qpf');
+  assert.equal(p.parts.length, 17); assert.deepEqual([p.from, p.to], [0, 77]);              // hours 1 to 5 in hourly pieces, then 12 six-hour windows
+  assert.deepEqual(C.validHours(iq, MEAN, 'run', 263, 'qpf').slice(0, 7), [1, 2, 3, 4, 5, 11, 17]);
+  const run = C.validHours(iq, MEAN, 'run', 263, 'qpf');
+  assert.equal(run.slice(-1)[0], 263);
+});
+
+test('wind, gust and the gust swath are one field per valid hour, never a sum', () => {
+  for (const [v, win] of [['wind', 'inst'], ['gust', 'inst'], ['gswath', 'max']]) {
+    const p = C.plan(iq, MEAN, win, 53, v);
+    assert.deepEqual(p.parts.map((x) => [x.ds, x.h]), [[v + '.inst', 53]]); assert.equal(p.native, true);
+    assert.equal(C.plan(iq, MEAN, win, 54, v), null);                                        // 3-hourly after hour 48: 54 is not a valid hour
+    assert.deepEqual(C.validHours(iq, MEAN, win, 263, v).slice(46, 50), [47, 48, 50, 53]);
+  }
+  assert.deepEqual(C.span('gswath', 'max', 59), { from: 1, len: 58 });
+  assert.deepEqual(C.span('gust', 'inst', 59), { from: 59, len: 0 });
+  assert.equal(C.plan(iq, MEAN, 'inst', 53, 'gswath'), null);
+  assert.equal(C.VARS.gswath.kind, 'gust'); assert.equal(C.VARS.wind.kind, 'wind');
+});
